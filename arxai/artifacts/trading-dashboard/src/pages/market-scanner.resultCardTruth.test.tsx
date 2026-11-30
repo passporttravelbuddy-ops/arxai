@@ -252,7 +252,7 @@ describe("legacy scanner result card — final read NO_TRADE", () => {
 describe("legacy scanner result card — the spread rule names its venue", () => {
   it("says the spread was not checked when no MT5 quote of yours exists", async () => {
     rowOverrides = { finalRead: { label: "TRADE_WATCH" }, rulesUnchecked: ["spread_acceptable"],
-      spreadCheck: { status: "UNCHECKED", venue: null, penalty: null, limit: 30, reason: "not checked: your MT5 bridge is not streaming a quote for this market" } };
+      spreadCheck: { status: "UNCHECKED", venue: null, costR: null, limit: 0.1, reason: "not checked: your MT5 bridge is not streaming a quote for this market" } };
     globalFeed = envelope("all", ["EURUSD"]);
     render(<MarketScanner />); await settle();
     expect(screen.getByTestId("scanner-spread-EURUSD-M15").textContent)
@@ -260,19 +260,19 @@ describe("legacy scanner result card — the spread rule names its venue", () =>
   });
   it("shows the pass measured on your MT5 quote", async () => {
     rowOverrides = { finalRead: { label: "TRADE_WATCH" }, rulesPassed: ["spread_acceptable"],
-      spreadCheck: { status: "PASSED", venue: "YOUR_MT5", penalty: 9, limit: 30, reason: "spread 0.0001 on your MT5 quote is acceptable (penalty 9, limit 30)" } };
+      spreadCheck: { status: "PASSED", venue: "YOUR_MT5", costR: 0.05, limit: 0.1, reason: "the spread on your MT5 quote costs 5% of this trade's risk (spread 0.0001 against a stop 0.002 away; limit 10%)" } };
     globalFeed = envelope("all", ["EURUSD"]);
     render(<MarketScanner />); await settle();
-    expect(screen.getByTestId("scanner-spread-EURUSD-M15").textContent).toMatch(/on your MT5 quote is acceptable \(penalty 9, limit 30\)/);
+    expect(screen.getByTestId("scanner-spread-EURUSD-M15").textContent).toMatch(/on your MT5 quote costs 5% of this trade's risk \(spread 0\.0001 against a stop 0\.002 away; limit 10%\)/);
   });
   it("a failure stays in the avoid reason, not repeated as a pass", async () => {
     rowOverrides = { finalRead: { label: "NO_TRADE" }, recommendedAction: "WAIT", rulesFailed: ["spread_acceptable"],
-      reasonToAvoid: "Not passing: the spread on your MT5 quote is too wide for this price (spread 15.78, penalty 34, limit 30).",
-      spreadCheck: { status: "FAILED", venue: "YOUR_MT5", penalty: 34, limit: 30, reason: "the spread on your MT5 quote is too wide for this price (spread 15.78, penalty 34, limit 30)" } };
+      reasonToAvoid: "Not passing: the spread on your MT5 quote costs 11% of this trade's risk, too much for this stop (spread 15.78 against a stop 150 away; limit 10%).",
+      spreadCheck: { status: "FAILED", venue: "YOUR_MT5", costR: 0.1052, limit: 0.1, reason: "the spread on your MT5 quote costs 11% of this trade's risk, too much for this stop (spread 15.78 against a stop 150 away; limit 10%)" } };
     globalFeed = envelope("all", ["EURUSD"]);
     render(<MarketScanner />); await settle();
     expect(screen.queryByTestId("scanner-spread-EURUSD-M15")).toBeNull();
-    expect(screen.getByText(/penalty 34, limit 30/)).toBeTruthy();
+    expect(screen.getByText(/costs 11% of this trade's risk, too much for this stop/)).toBeTruthy();
   });
 });
 

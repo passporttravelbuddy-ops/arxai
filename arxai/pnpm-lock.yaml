@@ -214,6 +214,9 @@ importers:
       '@workspace/markets':
         specifier: workspace:*
         version: link:../../lib/markets
+      '@workspace/risk':
+        specifier: workspace:*
+        version: link:../../lib/risk
       cookie-parser:
         specifier: ^1.4.7
         version: 1.4.7

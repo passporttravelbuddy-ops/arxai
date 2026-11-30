@@ -292,7 +292,8 @@ export interface ScannerHistoricalContext {
 const timingObservation: unique symbol = Symbol("scannerTimingObservation");
 
 /**
- * The per-viewer verdict of the scanner's "spread_acceptable" rule. The rule
+ * The per-viewer verdict of the scanner's "spread_acceptable" rule: the
+ * round-trip spread as a share of the card's own stop distance. The rule
  * is judged only on the viewer's OWN live MT5 quote (their bridge, their user
  * id, a producer-observed tick); a shared feed's spread may keep it failed but
  * never passes it. UNCHECKED says why no verdict was possible.
@@ -302,7 +303,11 @@ export interface ScannerSpreadCheck {
   venue: "YOUR_MT5" | "DATA_FEED" | null;
   spread: number | null;
   mid: number | null;
-  penalty: number | null;
+  /** Round-trip spread as a share of the card's stop distance (cost in R). */
+  costR: number | null;
+  /** |entry - stopLoss| the spread was judged against, in price units. */
+  stopDistance: number | null;
+  /** Largest cost in R that passes (0.10). */
   limit: number;
   observedAt: string | null;
   /** Plain-English verdict, ready to show. */
