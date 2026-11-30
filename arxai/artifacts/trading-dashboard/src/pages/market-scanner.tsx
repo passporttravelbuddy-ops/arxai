@@ -76,7 +76,7 @@ type Opp = {
   /** Rules the server could not check (e.g. spread_acceptable with no MT5 quote of yours). */
   rulesUnchecked?: string[];
   /** The spread rule judged on YOUR MT5 quote (or why it was not). */
-  spreadCheck?: { status: "PASSED" | "FAILED" | "UNCHECKED"; venue: "YOUR_MT5" | "DATA_FEED" | null; penalty: number | null; limit: number; reason: string };
+  spreadCheck?: { status: "PASSED" | "FAILED" | "UNCHECKED"; venue: "YOUR_MT5" | "DATA_FEED" | null; costR: number | null; limit: number; reason: string };
   statusBadge: string;
   opportunity: { score: number; label: string };
   entry: number; stopLoss: number; takeProfit: number;

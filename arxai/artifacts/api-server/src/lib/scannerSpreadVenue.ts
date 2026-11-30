@@ -5,9 +5,15 @@
 // bridge pushed last. Its spread is not what this viewer pays. Measured on
 // 32,933 EA v1.35 MT5 demo ticks against the feed the scanner used:
 //
-//   V75     feed 8        MT5 15.78   penalty 17 -> 34 (limit 30)
-//   V75_1S  feed 0.6      MT5 1.22    penalty 18 -> 38
-//   EURUSD  feed 0.00009  MT5 0.0001  penalty  8 -> 9
+//   V75     feed 8        MT5 15.78   (about 2x)
+//   V75_1S  feed 0.6      MT5 1.22    (about 2x)
+//   EURUSD  feed 0.00009  MT5 0.0001
+//
+// The rule judges the spread against the card's own stop distance: the round
+// trip may cost at most 10% of the trade's risk (aiBrain SPREAD_MAX_COST_R,
+// the @workspace/risk cost gate). It used to judge spread against price
+// (limit 3 bp), which passed EURUSD even where the spread eats a third of a
+// short stop (cost floor, 2026-11-30).
 //
 // So the shared snapshot leaves "spread_acceptable" unchecked (aiBrain
 // spreadIsExecutionVenue: false), and this per-request step judges it on the
@@ -21,7 +27,7 @@
 // Downgrade-only: a failed verdict can only lower the action and badge.
 
 import { resolveArxMarket } from "@workspace/domain/market";
-import { SPREAD_PENALTY_LIMIT, SPREAD_PENDING_VENUE_TEXT, spreadPenaltyFor } from "./aiBrain.js";
+import { SPREAD_MAX_COST_R, SPREAD_PENDING_VENUE_TEXT, costRText, spreadCostPasses, spreadCostR } from "./aiBrain.js";
 import { readMt5Quote, type Mt5QuoteRead } from "./data/providers/mt5Provider.js";
 import { MT5_FEED_FRESH_MS } from "./data/freshness.js";
 import { currentFeedScope } from "./data/feedScope.js";
@@ -72,21 +78,27 @@ function priceText(n: number): string {
 
 /** Judge the rule for one row and this viewer. */
 export function judgeSpreadForViewer(row: ScannerOpportunity, viewer: SpreadViewer, now = Date.now()): ScannerSpreadCheck {
-  const base = { limit: SPREAD_PENALTY_LIMIT, spread: null, mid: null, penalty: null, observedAt: null } as const;
+  const limitText = costRText(SPREAD_MAX_COST_R);
+  const base = { limit: SPREAD_MAX_COST_R, spread: null, mid: null, costR: null, stopDistance: null, observedAt: null } as const;
+  const stopDistance = Math.abs(row.entry - row.stopLoss);
+  if (!(Number.isFinite(stopDistance) && stopDistance > 0)) {
+    return { ...base, status: "UNCHECKED", venue: null, reason: "not checked: this card has no stop distance to judge the spread against" };
+  }
   const own = viewerMt5Quote(row.symbol, viewer, now);
   if ("read" in own) {
     const { bid, ask } = own.read.quote;
     if (bid != null && ask != null && Number.isFinite(bid) && Number.isFinite(ask) && bid > 0 && ask > bid) {
       const spread = ask - bid;
       const mid = (bid + ask) / 2;
-      const penalty = spreadPenaltyFor(spread, mid);
-      const passed = penalty < SPREAD_PENALTY_LIMIT;
+      const costR = spreadCostR(spread, row.entry, row.stopLoss)!;
+      const passed = spreadCostPasses(costR);
+      const measured = `spread ${priceText(spread)} against a stop ${priceText(stopDistance)} away`;
       return {
-        ...base, status: passed ? "PASSED" : "FAILED", venue: "YOUR_MT5", spread, mid, penalty,
+        ...base, status: passed ? "PASSED" : "FAILED", venue: "YOUR_MT5", spread, mid, costR, stopDistance,
         observedAt: own.read.quote.timestamp,
         reason: passed
-          ? `spread ${priceText(spread)} on your MT5 quote is acceptable (penalty ${penalty}, limit ${SPREAD_PENALTY_LIMIT})`
-          : `the spread on your MT5 quote is too wide for this price (spread ${priceText(spread)}, penalty ${penalty}, limit ${SPREAD_PENALTY_LIMIT})`,
+          ? `the spread on your MT5 quote costs ${costRText(costR)} of this trade's risk (${measured}; limit ${limitText})`
+          : `the spread on your MT5 quote costs ${costRText(costR)} of this trade's risk, too much for this stop (${measured}; limit ${limitText})`,
       };
     }
     return { ...base, status: "UNCHECKED", venue: null, reason: "your MT5 quote shows no bid/ask spread" };
@@ -96,11 +108,11 @@ export function judgeSpreadForViewer(row: ScannerOpportunity, viewer: SpreadView
   const feed = row.feedSpread;
   if (feed && !(feed.provider ?? "").startsWith("mt5") && Number.isFinite(feed.spread) && feed.spread > 0 &&
       Number.isFinite(feed.mid) && feed.mid > 0) {
-    const penalty = spreadPenaltyFor(feed.spread, feed.mid);
-    if (penalty >= SPREAD_PENALTY_LIMIT) {
+    const costR = spreadCostR(feed.spread, row.entry, row.stopLoss)!;
+    if (!spreadCostPasses(costR)) {
       return {
-        ...base, status: "FAILED", venue: "DATA_FEED", spread: feed.spread, mid: feed.mid, penalty,
-        reason: `the market-data feed's own spread is already too wide for this price (penalty ${penalty}, limit ${SPREAD_PENALTY_LIMIT}); ${own.missing}, so your MT5 spread was not checked`,
+        ...base, status: "FAILED", venue: "DATA_FEED", spread: feed.spread, mid: feed.mid, costR, stopDistance,
+        reason: `the market-data feed's own spread already costs ${costRText(costR)} of this trade's risk (limit ${limitText}); ${own.missing}, so your MT5 spread was not checked`,
       };
     }
   }

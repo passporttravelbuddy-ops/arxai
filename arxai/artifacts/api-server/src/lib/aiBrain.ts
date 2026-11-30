@@ -5,6 +5,7 @@
 // placeLiveOrderGuarded() or mutates live_positions / mt5_commands. All
 // "analysis" is computed from the in-memory market simulator only.
 
+import { costGate, DEFAULT_MAX_COST_R } from "@workspace/risk";
 import { marketSimulator } from "./marketSimulator.js";
 
 const TRADING_STYLES = [
@@ -76,10 +77,44 @@ export interface AnalysisQuote {
 
 /** reasonForTrade wording while the spread waits for the viewer's own quote. */
 export const SPREAD_PENDING_VENUE_TEXT = "spread not yet checked on your MT5 quote";
-/** The spread rule's limit on round(spread / mid * 100000). */
-export const SPREAD_PENALTY_LIMIT = 30;
+/**
+ * Spread as a 0-60 price penalty, round(spread / mid * 100000). It feeds the
+ * setup and risk SCORES only; the "spread_acceptable" rule does not use it.
+ */
 export function spreadPenaltyFor(spread: number, mid: number): number {
   return clamp(Math.round((spread / mid) * 100000), 0, 60);
+}
+
+/**
+ * The "spread_acceptable" rule's limit: the round-trip spread may cost at most
+ * this share of the trade's own risk (the stop distance). Same limit as the
+ * cost gate in @workspace/risk.
+ *
+ * The rule used to judge spread against PRICE (penalty above, limit 30, i.e.
+ * 3 bp). That passed EURUSD (0.9 bp) everywhere, although on a one-bar M5 stop
+ * its spread costs about a third of the risk (cost floor, 2026-11-30: intraday
+ * FX 0.18-0.54R on M5). What a spread costs depends on how far the stop is.
+ */
+export const SPREAD_MAX_COST_R = DEFAULT_MAX_COST_R;
+
+/**
+ * Round-trip spread in R: spread / |entry - stop|. Null when there is no
+ * usable stop distance or spread to measure (the rule is then unchecked).
+ */
+export function spreadCostR(spread: number, entry: number, stop: number): number | null {
+  const risk = Math.abs(entry - stop);
+  if (![spread, entry, stop, risk].every(Number.isFinite) || !(spread > 0) || !(risk > 0)) return null;
+  return spread / risk;
+}
+
+/** "12%" for a cost in R. */
+export function costRText(costR: number): string {
+  return `${Math.round(costR * 100)}%`;
+}
+
+/** Does this cost in R pass the spread rule? (costGate: at most the limit.) */
+export function spreadCostPasses(costR: number): boolean {
+  return costGate(costR, SPREAD_MAX_COST_R).allow;
 }
 
 export function analyzeMarketFromCandles(
@@ -166,15 +201,16 @@ function analyzeCore(
   const rulesPassed: string[] = []; const rulesFailed: string[] = []; const rulesUnchecked: string[] = [];
   (trendStrength >= 40 ? rulesPassed : rulesFailed).push("trend_strength_>=_40");
   (volatilityRatio < 1.8 ? rulesPassed : rulesFailed).push("volatility_in_range");
-  // An unobserved spread (0 / missing) has penalty 0 and would "pass" without
-  // being checked: it is listed as unchecked instead. It could never fail, so
-  // rulesFailed and the recommended action are exactly as before.
+  // The spread is judged against this card's own stop distance (cost in R),
+  // not against price. An unobserved spread (0 / missing) or a card with no
+  // stop distance cannot be measured: the rule is unchecked, never passed.
   // A feed's spread (not the execution venue's) is likewise unchecked: it
   // neither passes nor fails the rule.
   const spreadObserved = Number.isFinite(spread) && spread > 0;
   const spreadOnVenue = quote.spreadIsExecutionVenue !== false;
-  if (!spreadObserved || !spreadOnVenue) rulesUnchecked.push("spread_acceptable");
-  else (spreadPenalty < SPREAD_PENALTY_LIMIT ? rulesPassed : rulesFailed).push("spread_acceptable");
+  const spreadR = spreadCostR(spread, entry, stopLoss);
+  if (!spreadObserved || !spreadOnVenue || spreadR == null) rulesUnchecked.push("spread_acceptable");
+  else (spreadCostPasses(spreadR) ? rulesPassed : rulesFailed).push("spread_acceptable");
   // No reward-to-risk rule: the target is placed at exactly 2× the stop
   // distance, so a ">= 1.5" check could never fail and would only claim a
   // check that was not made.
@@ -184,11 +220,11 @@ function analyzeCore(
   const failedText: Record<string, string> = {
     "trend_strength_>=_40": `trend strength ${trendStrength}/100 is below the 40 needed`,
     volatility_in_range: `the last candle's range is ${volatilityRatio.toFixed(1)}× the average (limit 1.8×)`,
-    spread_acceptable: `the spread is too wide for this price (spread penalty ${spreadPenalty}, limit ${SPREAD_PENALTY_LIMIT})`,
+    spread_acceptable: `the spread costs ${spreadR == null ? "an unmeasured share" : costRText(spreadR)} of this trade's risk (limit ${costRText(SPREAD_MAX_COST_R)})`,
     min_confidence_60: `confidence ${confidenceScore}/100 is below the 60 needed`,
   };
   const avoidParts = rulesFailed.map((r) => failedText[r] ?? "a scanner rule did not pass");
-  const spreadOk = spreadPenalty < SPREAD_PENALTY_LIMIT;
+  const spreadOk = spreadR != null && spreadCostPasses(spreadR);
 
   let recommendedAction: MarketAnalysis["recommendedAction"] = "WAIT";
   if (marketBias === "choppy" || rulesFailed.length >= 3) recommendedAction = "REJECT";
@@ -209,7 +245,7 @@ function analyzeCore(
           ? `volatility spike (last bar range ${volatilityRatio.toFixed(1)}x the ${candles.length}-bar average)`
           : `${marketBias} bias`
       } on ${symbol} ${timeframe}; trend strength ${trendStrength}/100, ` +
-      `${!spreadObserved ? "spread not observed" : !spreadOnVenue ? SPREAD_PENDING_VENUE_TEXT : spreadOk ? "spread acceptable" : "spread too wide"}; ` +
+      `${!spreadObserved ? "spread not observed" : !spreadOnVenue ? SPREAD_PENDING_VENUE_TEXT : spreadR == null ? "spread not checked (no stop distance)" : spreadOk ? `spread acceptable (${costRText(spreadR)} of the risk)` : `spread too wide (${costRText(spreadR)} of the risk)`}; ` +
       `target set at 2× the stop distance (reward-to-risk ${riskRewardRatio}:1 by construction)`,
     reasonToAvoid: avoidParts.length
       ? `Not passing: ${avoidParts.join("; ")}.`

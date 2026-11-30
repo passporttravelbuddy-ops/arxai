@@ -2,9 +2,11 @@
 // shared feed's or another trader's (accuracy audit 2026-11-25).
 //
 // Measured on 32,933 EA v1.35 MT5 demo ticks: V75 spread 8 on the Deriv
-// public feed the scanner read, 15.78 on the MT5 venue. At a V75 mid of
-// 46,400 that is penalty 17 (passes the limit of 30) against penalty 34
-// (fails). V75_1S: 0.6 vs 1.22.
+// public feed the scanner read, 15.78 on the MT5 venue. V75_1S: 0.6 vs 1.22.
+//
+// The rule judges the round-trip spread against the card's own stop distance
+// (at most 10% of the risk). The constructed V75 bars below give a 150-point
+// stop: the feed's 8 costs 5% (would pass), the venue's 15.78 costs 11% (fails).
 //
 // Run: DATABASE_URL=postgres://nobody@127.0.0.1:1/none node --import tsx --test --test-force-exit src/lib/__qa__/scannerSpreadVenue.test.ts
 
@@ -22,11 +24,11 @@ const MT5_SPREAD = 15.78;
 const ME = { userId: 7, bridgeConnectionId: 70 };
 const OTHER = { userId: 8, bridgeConnectionId: 80 };
 
-/** 30 constructed bars drifting up ~1 % with even ranges (not market data). */
+/** 30 constructed bars drifting up ~1 % with even 100-point ranges (not market data): stop 150 away. */
 function upBars(): AnalysisCandle[] {
   return Array.from({ length: 30 }, (_, i) => {
     const c = MID * (1 - 0.01 + 0.01 * (i / 29));
-    return { o: c - 2, h: c + 10, l: c - 10, c };
+    return { o: c - 2, h: c + 50, l: c - 50, c };
   });
 }
 
@@ -41,6 +43,7 @@ function scannedRow(spread = FEED_SPREAD): ScannerOpportunity {
     rulesPassed: a.rulesPassed, rulesFailed: a.rulesFailed, rulesUnchecked: a.rulesUnchecked ?? [],
     statusBadge: statusBadgeFor(a, opp), opportunity: opp,
     feedSpread: { spread, mid: MID, provider: "deriv_public" },
+    entry: MID, stopLoss: a.stopLoss, takeProfit: a.takeProfit,
   } as unknown as ScannerOpportunity;
 }
 
@@ -53,8 +56,9 @@ function streamTick(who: { userId: number; bridgeConnectionId: number }, spread:
 
 beforeEach(() => __resetMt5ProviderStore());
 
-test("the shared scan leaves the rule unchecked on the feed's spread (no pass on penalty 17)", () => {
+test("the shared scan leaves the rule unchecked on the feed's spread (no pass at 5% of the risk)", () => {
   const row = scannedRow();
+  assert.equal(Math.abs(row.entry - row.stopLoss), 150, "fixture: a 150-point stop");
   assert.ok(row.rulesUnchecked?.includes("spread_acceptable"));
   assert.ok(!row.rulesPassed.includes("spread_acceptable"));
   assert.ok(!row.rulesFailed.includes("spread_acceptable"));
@@ -62,38 +66,40 @@ test("the shared scan leaves the rule unchecked on the feed's spread (no pass on
   assert.equal(row.recommendedAction, "BUY");
 });
 
-test("the viewer's own MT5 quote (15.78, penalty 34) fails the rule and downgrades BUY", () => {
+test("the viewer's own MT5 quote (15.78, 11% of a 150-point stop) fails the rule and downgrades BUY", () => {
   streamTick(ME, MT5_SPREAD);
   const shared = scannedRow();
   const [row] = applyViewerSpreadChecks([shared], ME);
   assert.equal(row.spreadCheck?.status, "FAILED");
   assert.equal(row.spreadCheck?.venue, "YOUR_MT5");
-  assert.equal(row.spreadCheck?.penalty, 34);
+  assert.ok(Math.abs(row.spreadCheck!.costR! - 15.78 / 150) < 1e-9);
+  assert.equal(row.spreadCheck?.stopDistance, 150);
+  assert.equal(row.spreadCheck?.limit, 0.1);
   assert.ok(row.rulesFailed.includes("spread_acceptable"));
   assert.ok(!row.rulesUnchecked?.includes("spread_acceptable"));
   assert.equal(row.recommendedAction, "WAIT");
   assert.equal(row.statusBadge, "WAIT_FOR_CONFIRMATION");
-  assert.match(row.reasonToAvoid, /spread on your MT5 quote is too wide .*penalty 34, limit 30/);
+  assert.match(row.reasonToAvoid, /spread on your MT5 quote costs 11% of this trade's risk, too much for this stop \(spread 15\.78 against a stop 150 away; limit 10%\)/);
   assert.match(row.reasonForTrade, /spread too wide on your MT5 quote/);
   // The shared snapshot row is untouched.
   assert.ok(shared.rulesUnchecked?.includes("spread_acceptable"));
   assert.equal(shared.recommendedAction, "BUY");
 });
 
-test("the viewer's own MT5 quote at the feed's spread (8, penalty 17) passes and says so", () => {
+test("the viewer's own MT5 quote at the feed's spread (8, 5% of the risk) passes and says so", () => {
   streamTick(ME, FEED_SPREAD);
   const [row] = applyViewerSpreadChecks([scannedRow()], ME);
   assert.equal(row.spreadCheck?.status, "PASSED");
-  assert.equal(row.spreadCheck?.penalty, 17);
+  assert.match(row.spreadCheck!.reason, /costs 5% of this trade's risk/);
   assert.ok(row.rulesPassed.includes("spread_acceptable"));
   assert.equal(row.recommendedAction, "BUY");
   assert.match(row.reasonForTrade, /spread acceptable on your MT5 quote/);
 });
 
-test("V75_1S measured spreads: feed 0.6 passes, MT5 1.22 fails", () => {
+test("V75_1S measured spreads on a 10-point stop: feed 0.6 passes, MT5 1.22 fails", () => {
   const mid = 3_210;
   const judge = (spread: number) => {
-    const row = { symbol: "V75_1S", feedSpread: undefined } as unknown as ScannerOpportunity;
+    const row = { symbol: "V75_1S", feedSpread: undefined, entry: mid, stopLoss: mid - 10 } as unknown as ScannerOpportunity;
     __resetMt5ProviderStore();
     const bridge = { bridgeConnectionId: ME.bridgeConnectionId, userId: ME.userId };
     const now = Date.now();
@@ -104,7 +110,35 @@ test("V75_1S measured spreads: feed 0.6 passes, MT5 1.22 fails", () => {
   assert.equal(judge(0.6).status, "PASSED");
   const mt5 = judge(1.22);
   assert.equal(mt5.status, "FAILED");
-  assert.equal(mt5.penalty, 38);
+  assert.ok(Math.abs(mt5.costR! - 0.122) < 1e-9);
+});
+
+/** The viewer's own EURUSD quote, judged on a card with this stop distance. */
+function judgeEurusd(stopDistance: number, spread = 0.0001) {
+  const mid = 1.1;
+  const bridge = { bridgeConnectionId: ME.bridgeConnectionId, userId: ME.userId };
+  const now = Date.now();
+  recordMt5Tick("EURUSD", { bid: mid - spread / 2, ask: mid + spread / 2, brokerTimeMs: now - 2000, eaUtcMs: now - 2000 }, bridge);
+  recordMt5Tick("EURUSD", { bid: mid - spread / 2, ask: mid + spread / 2, brokerTimeMs: now, eaUtcMs: now }, bridge);
+  const row = { symbol: "EURUSD", feedSpread: undefined, entry: mid, stopLoss: mid - stopDistance } as unknown as ScannerOpportunity;
+  return judgeSpreadForViewer(row, ME, now);
+}
+
+test("the same EURUSD spread (1 pip, 0.9 bp of price) fails a 3-pip stop and passes a 20-pip stop", () => {
+  // Judged against price (the old rule, limit 3 bp) both passed.
+  const tight = judgeEurusd(0.0003);
+  assert.equal(tight.status, "FAILED");
+  assert.match(tight.reason, /costs 33% of this trade's risk/);
+  __resetMt5ProviderStore();
+  const wide = judgeEurusd(0.002);
+  assert.equal(wide.status, "PASSED");
+  assert.match(wide.reason, /costs 5% of this trade's risk/);
+});
+
+test("a card with no stop distance is not judged: the rule stays unchecked", () => {
+  const check = judgeEurusd(0);
+  assert.equal(check.status, "UNCHECKED");
+  assert.match(check.reason, /no stop distance/);
 });
 
 test("another trader's MT5 quote is never used: the rule stays unchecked", () => {

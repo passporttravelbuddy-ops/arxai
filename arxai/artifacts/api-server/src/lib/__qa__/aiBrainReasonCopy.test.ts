@@ -45,3 +45,20 @@ test("constant reward-to-risk is not reported as a passed check", () => {
   assert.match(a.reasonForTrade, /spread acceptable|spread within/i);
   assert.match(a.reasonForTrade, /2× the stop|twice the stop/i);
 });
+
+test("the spread rule judges spread against the stop, not price: 1 pip on a 9-pip stop fails", () => {
+  // Bars 6 pips tall: stop 1.5x that, 9 pips. A 1-pip EURUSD spread is under
+  // 1 bp of price (the old price rule, limit 3 bp, passed it) but costs 11% of
+  // this trade's risk (limit 10%).
+  const candles = uptrend();
+  const mid = candles[candles.length - 1]!.c;
+  const a = analyzeMarketFromCandles("EURUSD", "M5", candles, { mid, spread: 0.0001 }, "LIVE_FEED", "mt5_broker");
+  assert.ok(Math.abs(Math.abs(mid - a.stopLoss) - 0.0009) < 1e-9, `fixture: 9-pip stop, got ${Math.abs(mid - a.stopLoss)}`);
+  assert.ok(a.rulesFailed.includes("spread_acceptable"), `rulesFailed: ${a.rulesFailed}`);
+  assert.match(a.reasonForTrade, /spread too wide \(11% of the risk\)/);
+  assert.match(a.reasonToAvoid, /the spread costs 11% of this trade's risk \(limit 10%\)/);
+  // Half that spread costs 6%: it passes, and the reason says how much.
+  const ok = analyzeMarketFromCandles("EURUSD", "M5", candles, { mid, spread: 0.00005 }, "LIVE_FEED", "mt5_broker");
+  assert.ok(ok.rulesPassed.includes("spread_acceptable"), `rulesPassed: ${ok.rulesPassed}`);
+  assert.match(ok.reasonForTrade, /spread acceptable \(6% of the risk\)/);
+});
