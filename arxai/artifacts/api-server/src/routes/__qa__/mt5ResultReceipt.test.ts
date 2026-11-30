@@ -6,6 +6,8 @@ import { readFileSync } from "node:fs";
 import ts from "typescript";
 // The real classifier: unversioned EA bodies take the legacy mapping path.
 import { normalizeTerminalResultEvidence } from "../../lib/mt5/terminalResultEvidence.js";
+// The real ATI cost-receipt builder the route calls for the live owner's result.
+import { atiCostReceiptFromResult } from "../../lib/mt5/atiCostEvidence.js";
 const source = readFileSync(new URL("../mt5.ts", import.meta.url), "utf8");
 const tree = ts.createSourceFile(
   "mt5.ts",
@@ -111,6 +113,7 @@ async function run(
     "mt5CommandsTable",
     "arxLiveCommandsTable",
     "normalizeTerminalResultEvidence",
+    "atiCostReceiptFromResult",
     "and",
     "eq",
     "inArray",
@@ -122,6 +125,7 @@ async function run(
     mt5CommandsTable,
     arxLiveCommandsTable,
     normalizeTerminalResultEvidence,
+    atiCostReceiptFromResult,
     () => true,
     () => true,
     () => true,
