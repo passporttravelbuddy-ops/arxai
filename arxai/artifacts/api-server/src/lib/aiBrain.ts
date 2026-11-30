@@ -61,7 +61,26 @@ export interface MarketAnalysis {
 // can run over simulator candles OR real candles routed through the unified
 // market data router. No fabricated data inside this helper.
 export interface AnalysisCandle { o: number; h: number; l: number; c: number }
-export interface AnalysisQuote { mid: number; spread: number }
+export interface AnalysisQuote {
+  mid: number;
+  spread: number;
+  /**
+   * False when `spread` was quoted by a market-data feed, not the trader's
+   * own execution venue. The scores still read it, but "spread_acceptable" is
+   * left unchecked: a feed's spread (measured: Deriv's public V75 feed 8 vs
+   * the MT5 demo venue 15.78) is not the cost the trader pays. The scanner
+   * judges the rule per viewer on their own MT5 quote (scannerSpreadVenue.ts).
+   */
+  spreadIsExecutionVenue?: boolean;
+}
+
+/** reasonForTrade wording while the spread waits for the viewer's own quote. */
+export const SPREAD_PENDING_VENUE_TEXT = "spread not yet checked on your MT5 quote";
+/** The spread rule's limit on round(spread / mid * 100000). */
+export const SPREAD_PENALTY_LIMIT = 30;
+export function spreadPenaltyFor(spread: number, mid: number): number {
+  return clamp(Math.round((spread / mid) * 100000), 0, 60);
+}
 
 export function analyzeMarketFromCandles(
   symbol: string,
@@ -131,7 +150,7 @@ function analyzeCore(
 
   const trendStrength = clamp(Math.round(Math.abs(drift) * 50000));
   const spread = quote.spread;
-  const spreadPenalty = clamp(Math.round((spread / quote.mid) * 100000), 0, 60);
+  const spreadPenalty = spreadPenaltyFor(spread, quote.mid);
   const setupQualityScore = clamp(40 + trendStrength / 2 - spreadPenalty / 2);
   const entryQualityScore = clamp(50 + (volatilityRatio < 1.3 ? 25 : -15));
   const riskScore = clamp(20 + spreadPenalty + (marketBias === "choppy" ? 30 : 0));
@@ -150,9 +169,12 @@ function analyzeCore(
   // An unobserved spread (0 / missing) has penalty 0 and would "pass" without
   // being checked: it is listed as unchecked instead. It could never fail, so
   // rulesFailed and the recommended action are exactly as before.
+  // A feed's spread (not the execution venue's) is likewise unchecked: it
+  // neither passes nor fails the rule.
   const spreadObserved = Number.isFinite(spread) && spread > 0;
-  if (!spreadObserved) rulesUnchecked.push("spread_acceptable");
-  else (spreadPenalty < 30 ? rulesPassed : rulesFailed).push("spread_acceptable");
+  const spreadOnVenue = quote.spreadIsExecutionVenue !== false;
+  if (!spreadObserved || !spreadOnVenue) rulesUnchecked.push("spread_acceptable");
+  else (spreadPenalty < SPREAD_PENALTY_LIMIT ? rulesPassed : rulesFailed).push("spread_acceptable");
   // No reward-to-risk rule: the target is placed at exactly 2× the stop
   // distance, so a ">= 1.5" check could never fail and would only claim a
   // check that was not made.
@@ -162,11 +184,11 @@ function analyzeCore(
   const failedText: Record<string, string> = {
     "trend_strength_>=_40": `trend strength ${trendStrength}/100 is below the 40 needed`,
     volatility_in_range: `the last candle's range is ${volatilityRatio.toFixed(1)}× the average (limit 1.8×)`,
-    spread_acceptable: `the spread is too wide for this price (spread penalty ${spreadPenalty}, limit 30)`,
+    spread_acceptable: `the spread is too wide for this price (spread penalty ${spreadPenalty}, limit ${SPREAD_PENALTY_LIMIT})`,
     min_confidence_60: `confidence ${confidenceScore}/100 is below the 60 needed`,
   };
   const avoidParts = rulesFailed.map((r) => failedText[r] ?? "a scanner rule did not pass");
-  const spreadOk = spreadPenalty < 30;
+  const spreadOk = spreadPenalty < SPREAD_PENALTY_LIMIT;
 
   let recommendedAction: MarketAnalysis["recommendedAction"] = "WAIT";
   if (marketBias === "choppy" || rulesFailed.length >= 3) recommendedAction = "REJECT";
@@ -187,7 +209,7 @@ function analyzeCore(
           ? `volatility spike (last bar range ${volatilityRatio.toFixed(1)}x the ${candles.length}-bar average)`
           : `${marketBias} bias`
       } on ${symbol} ${timeframe}; trend strength ${trendStrength}/100, ` +
-      `${!Number.isFinite(spread) || spread <= 0 ? "spread not observed" : spreadOk ? "spread acceptable" : "spread too wide"}; ` +
+      `${!spreadObserved ? "spread not observed" : !spreadOnVenue ? SPREAD_PENDING_VENUE_TEXT : spreadOk ? "spread acceptable" : "spread too wide"}; ` +
       `target set at 2× the stop distance (reward-to-risk ${riskRewardRatio}:1 by construction)`,
     reasonToAvoid: avoidParts.length
       ? `Not passing: ${avoidParts.join("; ")}.`

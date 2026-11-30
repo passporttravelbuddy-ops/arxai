@@ -291,6 +291,24 @@ export interface ScannerHistoricalContext {
 
 const timingObservation: unique symbol = Symbol("scannerTimingObservation");
 
+/**
+ * The per-viewer verdict of the scanner's "spread_acceptable" rule. The rule
+ * is judged only on the viewer's OWN live MT5 quote (their bridge, their user
+ * id, a producer-observed tick); a shared feed's spread may keep it failed but
+ * never passes it. UNCHECKED says why no verdict was possible.
+ */
+export interface ScannerSpreadCheck {
+  status: "PASSED" | "FAILED" | "UNCHECKED";
+  venue: "YOUR_MT5" | "DATA_FEED" | null;
+  spread: number | null;
+  mid: number | null;
+  penalty: number | null;
+  limit: number;
+  observedAt: string | null;
+  /** Plain-English verdict, ready to show. */
+  reason: string;
+}
+
 export interface ScannerOpportunity {
   [timingObservation]?: ScannerTimingObservation;
   symbol: string; timeframe: string;
@@ -327,6 +345,15 @@ export interface ScannerOpportunity {
   rulesUnchecked?: string[];
   /** Observed two-sided quote from the same bound feed as the analysis candles. */
   bidAsk?: { bid: number; ask: number };
+  /**
+   * The scan's bound feed spread (price units) and its mid, when one was
+   * observed. Shared across viewers, so never the rule's venue: the per-viewer
+   * review may only use it to keep a rule failed, never to pass it, and never
+   * when it came from an MT5 bridge (another user's quote).
+   */
+  feedSpread?: { spread: number; mid: number; provider: string | null };
+  /** Per-viewer verdict of "spread_acceptable" (scannerSpreadVenue.ts). */
+  spreadCheck?: ScannerSpreadCheck;
   entryRoom?: ScannerEntryRoom;
   driftTrigger?: ReturnType<typeof driftPullbackTrigger>;
   statusBadge: StatusBadge;
@@ -632,7 +659,7 @@ function lowOpportunityScoreReason(opp: ScannerOpportunity): string {
   const scanned = opp.opportunity?.scoreBeforeTiming ?? shown;
   const spreadUnchecked = (opp.rulesUnchecked ?? []).includes("spread_acceptable");
   const rules = spreadUnchecked
-    ? "No checked risk rule failed; the spread was not observed, so the spread rule was not checked."
+    ? `No checked risk rule failed; the spread rule was not checked (${opp.spreadCheck?.reason ?? "the spread was not observed"}).`
     : "No risk rule failed.";
   if (typeof scanned !== "number" || !Number.isFinite(scanned)) {
     return `No clean trade right now — the opportunity score at scan time was below the scanner's minimum of 60. ${rules}`;
@@ -745,7 +772,7 @@ export function computeFinalRead(
   if (opp.statusBadge === "REJECTED_BY_RISK" || opp.statusBadge === "CHOPPY_MARKET") {
     label = rejectSetup(opp.reasonToAvoid || "No clean trade right now — setup rejected by risk rules.");
   } else if (opp.statusBadge === "SPREAD_TOO_HIGH") {
-    label = rejectSetup(opp.reasonToAvoid || "The scan rejected this setup with a risk score above 65.");
+    label = rejectSetup(opp.reasonToAvoid || "The spread on your MT5 quote is too wide for this price.");
   } else if (opp.statusBadge === "LOW_OPPORTUNITY_SCORE") {
     // Same non-actionable outcome as before (never raised), with the true cause.
     label = rejectSetup(lowOpportunityScoreReason(opp));
@@ -1687,7 +1714,9 @@ export function setupTypeFor(a: MarketAnalysis, mayShowBias = true): string {
 export function statusBadgeFor(a: MarketAnalysis, opp: OpportunityScore): StatusBadge {
   if (a.recommendedAction === "REJECT" || opp.label === "REJECT") {
     if (a.marketBias === "choppy") return "CHOPPY_MARKET";
-    if (a.riskScore > 65) return "SPREAD_TOO_HIGH";
+    // Only a failed spread rule is "spread too wide". The risk score is not a
+    // spread reading: a no-data row carries risk 100 and used to land here.
+    if (a.rulesFailed.includes("spread_acceptable")) return "SPREAD_TOO_HIGH";
     // "Rejected by risk" only when the analysis rejected the setup or a rule
     // actually failed. A row that passed every rule and is in the REJECT band
     // only because its opportunity score is under 60 has a weak score, not a
@@ -1800,6 +1829,7 @@ async function analyzeViaRouter(
    *  from "unknown" and is reported as null, never as a zero-cost spread).
    *  Feeds opportunityScore's spreadCondition factor — never riskScore. */
   quoteSpreadPrice: number | null;
+  feedSpread?: ScannerOpportunity["feedSpread"];
   bidAsk?: ScannerOpportunity["bidAsk"];
   quoteUsable: boolean;
   /** How the quote binds to these bars (LAST_ONLY = fresh price, no spread).
@@ -1832,7 +1862,10 @@ async function analyzeViaRouter(
       ? { mid: binding.mid, spread: binding.spread } : null;
     // A closed candle can support historical context, but quoteUsable below
     // prevents its close or an unknown spread from becoming live trade geometry.
-    const quote = usableQuote ? { mid: usableQuote.mid, spread: usableQuote.spread ?? 0 }
+    // The routed quote is a shared feed's (or some bridge's) quote, never the
+    // viewer's own venue: it feeds the scores, but the spread rule stays
+    // unchecked here and is judged per viewer (scannerSpreadVenue.ts).
+    const quote = usableQuote ? { mid: usableQuote.mid, spread: usableQuote.spread ?? 0, spreadIsExecutionVenue: false }
       : { mid: last.c, spread: 0 };
     // Freshness must describe the accepted CLOSED analysis window. Forming or
     // future tails cannot make older closed history look current. Keep the same
@@ -1853,6 +1886,9 @@ async function analyzeViaRouter(
       regimeCandles: prepared.openClosed,
       primaryProvider: cr.primaryProvider ?? null,
       quoteSpreadPrice: usableQuote?.spread ?? null,
+      feedSpread: usableQuote && usableQuote.spread != null && usableQuote.spread > 0
+        ? { spread: usableQuote.spread, mid: usableQuote.mid, provider: cr.primaryProvider ?? null }
+        : undefined,
       bidAsk: usableQuote && qr.quote?.bid != null && qr.quote.ask != null ? { bid: qr.quote.bid, ask: qr.quote.ask } : undefined,
       quoteUsable: usableQuote !== null,
       quoteBinding: binding.binding,
@@ -2162,6 +2198,7 @@ export async function scanSymbolTimeframe(sym: string, tf: string): Promise<Scan
       recommendedAction: displayAction,
       setupType: setupTypeFor(a, mayShowBias),
       bidAsk: routed?.bidAsk,
+      feedSpread: routed?.feedSpread,
       momentumConfirmation: structureChart?.fastFlags?.populated && structureChart.candleStats?.lastClose != null
         && structureChart.candleStats.nextMomentumRangeAbove != null
         ? { lastClose: structureChart.candleStats.lastClose, rangeAbove: structureChart.candleStats.nextMomentumRangeAbove }
