@@ -907,13 +907,9 @@ test("ATI Shadow stores one immutable paired read per bar and isolates owners an
       assert.equal(enrichedTrigger.live.roundTrips.reconciled, 1);
       assert.deepEqual(enrichedTrigger.live.roundTrips.byEntryStrategy[0], cohort);
 
-      await pool.query(`UPDATE execution_events SET received_at=received_at+interval '500 microseconds'
-        WHERE command_id=7002 AND event_type='RESULT_LIVE_FILLED'`);
-      assert.equal((await reviewEntryWindow(fillTime + 7002)).live.roundTrips.reconciled, 0,
-        "a later receipt in the same millisecond is still unavailable");
-      assert.equal((await reviewEntryWindow(fillTime + 7003)).live.roundTrips.reconciled, 1);
-      await pool.query(`UPDATE execution_events SET received_at=occurred_at
-        WHERE command_id=7002 AND event_type='RESULT_LIVE_FILLED'`);
+      // A receipt later in the same millisecond as the cutoff is checked on the
+      // late claim below, inserted with its sub-millisecond receipt time:
+      // execution_events is append-only, so no fixture row is rewritten.
       const completedShadowId = randomUUID();
       await pool.query(`INSERT INTO ati_shadow_runs(id,owner_id,agent_id,symbol,timeframe,setup,baseline_version,challenger_version,started_at,ends_at)
         SELECT $1,owner_id,agent_id,$2,timeframe,setup,baseline_version,challenger_version,$3,$4 FROM ati_shadow_runs WHERE id=$5`,
@@ -1071,8 +1067,11 @@ test("ATI Shadow stores one immutable paired read per bar and isolates owners an
       await pool.query(`INSERT INTO arx_live_commands
         SELECT 7014,'late-claim-other-bridge',31,user_id,command_type,$1,status,symbol,side,'{}',broker_ticket,executed_volume,
         fill_price,requested_volume,NULL,NULL FROM arx_live_commands WHERE id=7001`, [claimAt]);
+      // Received 500 microseconds after claimAt: still unknown at the claimAt
+      // cutoff (same millisecond), known from claimAt + 1 ms.
       await pool.query(`INSERT INTO execution_events(command_id,event_type,source,sequence_no,payload,received_at,occurred_at)
-        SELECT 7014,event_type,source,sequence_no,payload || $1::jsonb,$2,$2 FROM execution_events WHERE command_id=7001`,
+        SELECT 7014,event_type,source,sequence_no,payload || $1::jsonb,$2::timestamptz + interval '500 microseconds',$2
+        FROM execution_events WHERE command_id=7001`,
         [{ commandId: "late-claim-other-bridge", bridgeConnectionId: 31, reportingBridgeConnectionId: 31 }, claimAt]);
       const { readAtiHistoricalCostSamples, readAtiLiveMemoryCosts, readAtiDispatchWindow } = await import("../atiExecutionCosts.js");
       const bridgeOrigin = { accountBinding: liveCost.accountBinding, mode: "LIVE" as const, brokerSymbol: symbol,
@@ -1086,8 +1085,10 @@ test("ATI Shadow stores one immutable paired read per bar and isolates owners an
       assert.deepEqual(memory.get("round-trip-7001"), { state: "UNRESOLVED", reason: "CONFLICTING_DEAL_CLAIM" });
       const monitored = await readAtiDispatchWindow(1, bridgeOrigin, stamp, afterClaim);
       assert.deepEqual(monitored.find(r => r.commandId === "round-trip-7001")?.result, memory.get("round-trip-7001"));
-      assert.deepEqual((await reviewEntryWindow(+claimAt)).live.results[0]?.result, memory.get("round-trip-7001"));
-      const liveReviewClock = mock.method(Date, "now", () => +claimAt);
+      assert.notDeepEqual((await reviewEntryWindow(+claimAt)).live.results[0]?.result, memory.get("round-trip-7001"),
+        "a later receipt in the same millisecond is still unavailable");
+      assert.deepEqual((await reviewEntryWindow(+afterClaim)).live.results[0]?.result, memory.get("round-trip-7001"));
+      const liveReviewClock = mock.method(Date, "now", () => +afterClaim);
       try {
         const current = await readAtiExecutionCosts(1, symbol, stamp, endOfEntryWindow);
         assert.deepEqual(current.live.results.map(r => r.commandId), ["round-trip-7001"]);

@@ -168,6 +168,9 @@ export const INTEGRATION_LANE_TESTS: readonly IntegrationLaneTest[] = [
   { pkg: "@workspace/api-server", script: "test:self-trade-accounting-postgres" },
   { pkg: "@workspace/api-server", script: "test:backtest-evidence:postgres" },
   { pkg: "@workspace/api-server", script: "test:result-evidence-postgres" },
+  // ATI shadow / regime / guardian / round-trip / portfolio-risk evidence over
+  // a real cluster (runAtiShadowPostgres.mjs), same disposable-cluster rules.
+  { pkg: "@workspace/api-server", script: "test:ati-shadow-postgres" },
   { pkg: "@workspace/api-server", script: "test:product-role" },
   { pkg: "@workspace/api-server", script: "test:mt5-broker-feed" },
   { pkg: "@workspace/api-server", script: "test:live-outcome-map" },
