@@ -67,6 +67,20 @@ test("the final read stays non-actionable but names the low score, not risk rule
 
 test("control: a failed risk rule is still REJECTED_BY_RISK", () => {
   const { a, opp } = passingBuy();
-  const rejected = { ...a, recommendedAction: "REJECT" as const, rulesFailed: ["spread_acceptable", "min_confidence_60", "trend_strength_>=_40"] };
+  const rejected = { ...a, recommendedAction: "REJECT" as const, rulesFailed: ["volatility_in_range", "min_confidence_60", "trend_strength_>=_40"] };
   assert.equal(statusBadgeFor(rejected, { ...opp, label: "REJECT" }), "REJECTED_BY_RISK");
+});
+
+test("a failed spread rule is SPREAD_TOO_HIGH, whatever the risk score", () => {
+  const { a, opp } = passingBuy();
+  const rejected = { ...a, recommendedAction: "REJECT" as const, riskScore: 54, rulesFailed: ["spread_acceptable", "min_confidence_60", "trend_strength_>=_40"] };
+  assert.equal(statusBadgeFor(rejected, { ...opp, label: "REJECT" }), "SPREAD_TOO_HIGH");
+});
+
+test("a no-data row (risk score 100, no spread read) is not badged SPREAD_TOO_HIGH", () => {
+  const a = analyzeMarketFromCandles("V75", "M5", [], { mid: 0, spread: 0 }, "LIVE_FEED");
+  assert.equal(a.riskScore, 100);
+  const badge = statusBadgeFor(a, opportunityScore(a, 7, { spreadPrice: null }));
+  assert.notEqual(badge, "SPREAD_TOO_HIGH");
+  assert.equal(badge, "REJECTED_BY_RISK");
 });

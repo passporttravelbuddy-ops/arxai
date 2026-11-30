@@ -73,6 +73,10 @@ type Opp = {
   entrySniperScore: number; riskRewardRatio: number;
   reasonForTrade: string; reasonToAvoid: string;
   rulesPassed: string[]; rulesFailed: string[];
+  /** Rules the server could not check (e.g. spread_acceptable with no MT5 quote of yours). */
+  rulesUnchecked?: string[];
+  /** The spread rule judged on YOUR MT5 quote (or why it was not). */
+  spreadCheck?: { status: "PASSED" | "FAILED" | "UNCHECKED"; venue: "YOUR_MT5" | "DATA_FEED" | null; penalty: number | null; limit: number; reason: string };
   statusBadge: string;
   opportunity: { score: number; label: string };
   entry: number; stopLoss: number; takeProfit: number;
@@ -124,6 +128,24 @@ const BADGE_COLORS: Record<string, string> = {
 // Plain-language labels for the scanner status badges. Raw UPPER_SNAKE
 // values must never reach normal users — they go in the data attribute
 // for tests/devtools only, and the visible chip uses these strings.
+/**
+ * The spread rule's verdict on the trader's own MT5 quote. A failure is
+ * already in reasonToAvoid; a pass or an unchecked rule is said here so a
+ * card never reads as if the spread had been checked when it was not.
+ */
+function ScannerSpreadLine({ o }: { o: Pick<Opp, "symbol" | "timeframe" | "spreadCheck" | "rulesUnchecked"> }) {
+  const check = o.spreadCheck;
+  const testId = `scanner-spread-${o.symbol}-${o.timeframe}`;
+  if (check?.status === "PASSED") {
+    return <div className="text-xs text-emerald-400" data-testid={testId}>Spread: {check.reason}.</div>;
+  }
+  if (check?.status === "UNCHECKED" || (!check && (o.rulesUnchecked ?? []).includes("spread_acceptable"))) {
+    const why = check?.reason.replace(/^not checked: /, "") ?? "no MT5 quote of yours was checked";
+    return <div className="text-xs text-amber-400" data-testid={testId}>Spread not checked: {why}.</div>;
+  }
+  return null;
+}
+
 const BADGE_LABELS: Record<string, string> = {
   HOT_SETUP: "Hot setup",
   WATCHLIST: "Watchlist",
@@ -860,6 +882,7 @@ export default function MarketScanner() {
                 </div>
                 {!chip.withheld && <div className="text-xs text-muted-foreground italic">"{o.reasonForTrade}"</div>}
                 {o.reasonToAvoid && <div className="text-xs text-rose-400">⚠ {o.reasonToAvoid}</div>}
+                <ScannerSpreadLine o={o} />
                 {chip.withheld ? (
                   // Eleanor's Setup Reason explains the raw BUY / SELL action. Under
                   // a withheld final read it would describe a buy or sell setup
