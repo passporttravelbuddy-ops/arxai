@@ -676,6 +676,43 @@ function lowOpportunityScoreReason(opp: ScannerOpportunity): string {
   return `No clean trade right now — the opportunity score ${scanned} is below the scanner's minimum of 60. ${rules}`;
 }
 
+/**
+ * Why this directional read is not backed by a measured, profitable outcome
+ * record, or null when it is. "Works" is the calibration outcome: target
+ * touched before stop (lib/domain calibration/outcomeLabels). With reward-to-
+ * risk `rr` and the spread costing `c` of the risk, a call breaks even at a win
+ * rate of (1 + c) / (rr + 1).
+ */
+export function edgeEvidenceShortfall(opp: ScannerOpportunity): string | null {
+  const side = opp.recommendedAction;
+  if (side !== "BUY" && side !== "SELL") return null;
+  const cal = opp.calibration;
+  const setups = `${side} setups on ${opp.symbol} ${opp.timeframe}`;
+  const watch = "Treat it as a watch idea, not a trade.";
+  if (!cal || cal.status !== "measured" || cal.probability == null || !Number.isFinite(cal.probability)) {
+    return `ARX has no measured record that ${setups} like this one win (${cal?.label ?? "unmeasured (N=0)"}). ${watch}`;
+  }
+  const pct = (x: number) => `${Math.round(x * 100)}%`;
+  if (!cal.edgeDetected) {
+    return `Scanner calls like this won ${pct(cal.probability)} of the time (N=${cal.n}), the base rate for all of them: ` +
+      `the score did not pick better ones out of sample. ${watch}`;
+  }
+  const risk = Math.abs(opp.entry - opp.stopLoss);
+  const reward = Math.abs(opp.takeProfit - opp.entry);
+  if (!(risk > 0) || !(reward > 0) || !Number.isFinite(risk) || !Number.isFinite(reward)) {
+    return `The measured win rate ${cal.label} cannot be checked against this plan: it has no valid stop and target distance. ${watch}`;
+  }
+  const rr = reward / risk;
+  const costR = opp.spreadCheck?.costR;
+  const cost = costR != null && Number.isFinite(costR) && costR > 0 ? costR : 0;
+  const needed = (1 + cost) / (rr + 1);
+  if (cal.probability <= needed) {
+    const after = cost > 0 ? ` after a spread costing ${pct(cost)} of the risk` : "";
+    return `The measured win rate ${cal.label} is not above the ${pct(needed)} this ${rr.toFixed(1)}R plan needs to break even${after}. ${watch}`;
+  }
+  return null;
+}
+
 export function computeFinalRead(
   opp: ScannerOpportunity,
 ): ScannerFinalRead {
@@ -1131,6 +1168,22 @@ export function computeFinalRead(
       : `Only ${room.rewardToRisk.toFixed(2)}R to ${limit} at ${priceText(room.target)}. Recheck on a pullback to an ${buy ? "ask at or below" : "entry bid at or above"} ${priceText(room.oneRiskEntry)} while the stop at ${priceText(opp.stopLoss)} holds.`;
     reasons.push(instruction);
     confirmations.unshift(instruction);
+  }
+
+  // 9. EDGE-EVIDENCE CAP. Every cap above asks whether the read is TRUE (live
+  //    data, verified chart, clear news...). None asks whether setups like this
+  //    one have ever WON. A directional read stays actionable only when the
+  //    scanner's own graded outcome record shows (a) a measured probability,
+  //    (b) a score that beat the base rate out of sample (`edgeDetected`), and
+  //    (c) a win rate above what this row's reward-to-risk needs to break even
+  //    after the spread. Downgrade-only, last, and display-only: it never raises
+  //    a read and never touches an execution gate.
+  const edgeGate = label === "TRADE_WATCH" ? edgeEvidenceShortfall(opp) : null;
+  if (edgeGate) {
+    label = "WAIT_FOR_CONFIRMATION";
+    if (confidence === "HIGH") confidence = "MEDIUM";
+    reasons.push(edgeGate);
+    confirmations.unshift(edgeGate);
   }
 
   if (reasons.length === 0) {

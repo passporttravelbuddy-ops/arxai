@@ -35,6 +35,7 @@ mock.module("../../data/marketDataRouter.js", {
   },
 });
 const scanner = await import("../../marketScanner.js");
+const { MEASURED_EDGE } = await import("../../__qa__/_measuredEdgeStamp.js");
 const identity = async (rows: ScannerOpportunity[]) => rows;
 async function scanTestRow(symbol: string, timeframe: string) {
   scans++; scanPeak = Math.max(scanPeak, scans);
@@ -42,6 +43,7 @@ async function scanTestRow(symbol: string, timeframe: string) {
   scans--;
   return bindScannerSource({
     symbol, timeframe, dataSource: "LIVE_FEED", dataStatus: "live", feedProvider: "mt5_broker",
+    calibration: MEASURED_EDGE, // EDGE-EVIDENCE CAP: a clean fixture has a measured edge
     recommendedAction: "BUY", bias: "bullish", entry: 1.1, stopLoss, takeProfit: 1.12,
     entrySniperScore: 70, confidenceScore: 70, riskRewardRatio: 2,
     setupType: "Upward drift", opportunity: { score: 70 },

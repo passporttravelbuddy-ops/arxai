@@ -19,9 +19,11 @@ import {
 } from "@workspace/domain/signal-intelligence";
 import { toInput } from "../opportunityMapService.js";
 import { driftPullbackTrigger, computeFinalRead, type ScannerOpportunity } from "../../marketScanner.js";
+import { MEASURED_EDGE } from "../../__qa__/_measuredEdgeStamp.js";
 
 function mkOpp(overrides: Partial<ScannerOpportunity>): ScannerOpportunity {
   const base = {
+    calibration: MEASURED_EDGE, // EDGE-EVIDENCE CAP: a clean fixture has a measured edge
     symbol: "EURUSD",
     timeframe: "M5",
     bias: "bullish",

@@ -18,9 +18,11 @@ import {
   type ScannerHistoricalContext,
 } from "../marketScanner.js";
 import { evaluateMarketDataSufficiency } from "@workspace/domain/market";
+import { MEASURED_EDGE } from "./_measuredEdgeStamp.js";
 
 function opp(over: Partial<ScannerOpportunity> = {}): ScannerOpportunity {
   return {
+    calibration: MEASURED_EDGE, // EDGE-EVIDENCE CAP: a clean fixture has a measured edge
     symbol: "EURUSD",
     timeframe: "M5",
     bias: "bullish",

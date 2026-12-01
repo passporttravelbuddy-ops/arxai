@@ -31,6 +31,7 @@ import {
   __resetRegimeStateForTests,
   type RegimeCandle,
 } from "../marketRegimeAuthority.js";
+import { MEASURED_EDGE } from "../../__qa__/_measuredEdgeStamp.js";
 
 const { computeFinalRead } = await import("../../marketScanner.js");
 type ScannerOpportunity = import("../../marketScanner.js").ScannerOpportunity;
@@ -62,6 +63,7 @@ function bars(count: number, opts: { start?: number; driftPerBar?: number; range
 
 function fixtureOpp(over: Partial<ScannerOpportunity> = {}): ScannerOpportunity {
   return {
+    calibration: MEASURED_EDGE, // EDGE-EVIDENCE CAP: a clean fixture has a measured edge
     symbol: "EURUSD", timeframe: "M5",
     bias: "bullish", recommendedAction: "BUY", setupType: "Continuation",
     score: 88,
