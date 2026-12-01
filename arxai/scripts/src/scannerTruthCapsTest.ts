@@ -11,6 +11,7 @@ import {
   computeFinalRead,
   type ScannerOpportunity,
 } from "../../artifacts/api-server/src/lib/marketScanner.js";
+import { MEASURED_EDGE } from "../../artifacts/api-server/src/lib/__qa__/_measuredEdgeStamp.js";
 
 let failures = 0;
 function check(name: string, cond: boolean, detail = "") {
@@ -45,6 +46,9 @@ function baseOpp(over: Partial<ScannerOpportunity> = {}): ScannerOpportunity {
     tradeable: true,
     disabledReason: null,
     chartConfirmed: true,
+    // Measured, out-of-sample edge that clears break-even, so the edge-evidence
+    // cap (computeFinalRead step 9) does not mask the caps tested here.
+    calibration: MEASURED_EDGE,
     // Both feeds present, aligned, no news risk → the only shape computeFinalRead
     // allows to reach HIGH confidence. Truth caps below can only LOWER this.
     historicalContext: {
