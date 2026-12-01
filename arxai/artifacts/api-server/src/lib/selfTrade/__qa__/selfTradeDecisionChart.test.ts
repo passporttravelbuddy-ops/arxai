@@ -19,6 +19,7 @@ test("the shared placeholder can never pass; a bound user alignment can", async 
   });
   assert.deepEqual(calls, [{ userId: 70, symbol: "V75", timeframe: "M5", limit: 300 }]);
   assert.deepEqual(selfTradeChartConfirmation(state), { allowed: true, reason: null });
+  assert.equal(placeholder.brokerAlignment.brokerDataAvailable, false, "shared cached state is not mutated");
 });
 
 test("falls back to the 200-bar cache with its own limit", async () => {
