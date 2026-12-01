@@ -40,10 +40,12 @@ import {
   type TrendlineDisplayContext,
   type TrendlineChange,
 } from "@workspace/domain/market";
+import { MEASURED_EDGE } from "./_measuredEdgeStamp.js";
 
 // ── Fixtures (mirror trendlineScannerChildInput.test.ts) ────────────────────
 function opp(over: Partial<ScannerOpportunity> = {}): ScannerOpportunity {
   return {
+    calibration: MEASURED_EDGE, // EDGE-EVIDENCE CAP: a clean fixture has a measured edge
     symbol: "EURUSD",
     timeframe: "M5",
     bias: "bullish",

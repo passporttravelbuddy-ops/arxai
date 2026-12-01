@@ -123,7 +123,7 @@
     "test:scalp-addon-tiers": "node ../../scripts/validation/run-named-tests.mjs node --import tsx --test src/lib/scalp/__qa__/scalpAddonTiers.test.ts",
     "test:scalp-addon-forced-zero": "node ../../scripts/validation/run-named-tests.mjs node --import tsx --test src/lib/scalp/__qa__/scalpAddonForcedZero.test.ts",
     "test:scalp-run-on": "node ../../scripts/validation/run-named-tests.mjs node --import tsx --test src/lib/scalp/__qa__/scalpRunOn.test.ts",
-    "test:scanner-truth-caps": "node ../../scripts/validation/run-named-tests.mjs node --import tsx --test --test-force-exit src/lib/__qa__/scannerTruthCaps.test.ts",
+    "test:scanner-truth-caps": "node ../../scripts/validation/run-named-tests.mjs node --import tsx --test --test-force-exit src/lib/__qa__/scannerTruthCaps.test.ts src/lib/__qa__/scannerEdgeEvidenceGate.test.ts",
     "test:scanner-thin-feed-downgrade": "node ../../scripts/validation/run-named-tests.mjs node --import tsx --test --test-force-exit src/lib/__qa__/scannerThinFeedDowngrade.test.ts",
     "test:scanner-stale-feed-downgrade": "node ../../scripts/validation/run-named-tests.mjs node --import tsx --test --test-force-exit src/lib/__qa__/scannerStaleFeedDowngrade.test.ts",
     "test:scanner-no-feed-honesty": "node ../../scripts/validation/run-named-tests.mjs node --import tsx --test --test-force-exit src/lib/__qa__/scannerNoFeedHonesty.test.ts",
