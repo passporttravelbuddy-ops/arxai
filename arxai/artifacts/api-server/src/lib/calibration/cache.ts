@@ -134,6 +134,9 @@ export function strategyCalibrationKey(strategyName: string): string {
 }
 
 export const SCANNER_CALIBRATION_KEY = "scanner";
+/** Market Brain (brain/marketBrain.ts) calls. No fitter grades them yet, so
+ *  every read is unmeasured until one does. */
+export const MARKET_BRAIN_CALIBRATION_KEY = "market_brain";
 export const ELEANOR_CALIBRATION_KEY = "eleanor";
 export const AI_REVIEW_CALIBRATION_KEY = "ai_review";
 export function agentCalibrationKey(agentKey: string): string {

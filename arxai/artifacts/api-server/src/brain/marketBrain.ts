@@ -24,6 +24,8 @@ import {
   computeStrategyMatchScore,
   type ConfluenceResult,
 } from "./scoring/confluenceScoring.js";
+import { calibrate, MARKET_BRAIN_CALIBRATION_KEY } from "../lib/calibration/cache.js";
+import { directionEdgeVerdict, type DirectionEdge } from "../lib/edge/directionEdge.js";
 
 export interface AccountState {
   balance: number;
@@ -106,6 +108,13 @@ export interface MarketBrainResult {
    *  otherwise the router provider id that served the real bars. */
   candleSource: string;
   candleCount: number;
+  /**
+   * Whether this BUY or SELL is a trade idea or a watch idea (roadmap A1).
+   * `direction` stays as the Brain made it (it is the call that would be
+   * graded). Market Brain calls are read against their own graded record
+   * ("market_brain"); none exists yet, so today every call is a watch idea.
+   */
+  directionEdge: DirectionEdge;
 }
 
 /** Honest refusal — returned instead of analyzing fabricated data when no
@@ -367,5 +376,13 @@ export async function analyzeMarket(
     newsDetails: { majorNewsSoon: newsRisk.majorNewsSoon, riskLevel: newsRisk.riskLevel, blockTrading: newsRisk.blockTrading, reason: newsRisk.reason, nextEvent: newsRisk.nextEvent, providerConnected: newsRisk.providerConnected },
     candleSource,
     candleCount: candleData.length,
+    directionEdge: directionEdgeVerdict({
+      side: direction, symbol, timeframe: "M1",
+      calibration: direction === "BUY" || direction === "SELL"
+        ? calibrate(MARKET_BRAIN_CALIBRATION_KEY, symbol, "M1", scoring.confidence)
+        : null,
+      entry: price, stopLoss, takeProfit,
+      engine: "Market Brain",
+    }),
   };
 }
