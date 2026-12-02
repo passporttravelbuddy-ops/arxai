@@ -257,6 +257,7 @@
     "maintenance:prod": "tsx ./src/runProductionMaintenance.ts",
     "backfill:legacy-unknown-pnl": "tsx ./src/backfillLegacyUnknownPnl.ts",
     "purge:pre-utc-mt5-bars": "tsx ./src/purgePreUtcMt5Bars.ts",
+    "report:candle-depth": "tsx ./src/candleDepthReport.ts",
     "backfill:unknown-pnl-ea-version": "tsx ./src/backfillUnknownPnlEaVersion.ts",
     "test:aggregates-exclude-unknown": "tsx ./src/aggregatesExcludeUnknownPnlTest.ts",
     "test:backfill-ea-version": "tsx ./src/backfillUnknownPnlEaVersionTest.ts",

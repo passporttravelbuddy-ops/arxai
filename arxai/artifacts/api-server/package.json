@@ -337,6 +337,7 @@
     "test:chart-captured-input": "node ../../scripts/validation/run-named-tests.mjs node --import tsx --test --test-force-exit src/lib/data/chart/__qa__/chartCapturedInput.test.ts",
     "test:strategy-evidence-validity": "node ../../scripts/validation/run-named-tests.mjs node --import tsx --test --test-force-exit src/lib/research/__qa__/strategyEvidenceValidity.test.ts src/lib/backtest/__qa__/backtestEvidence.test.ts",
     "test:route-shadowing": "node ../../scripts/validation/run-named-tests.mjs node --import tsx --test --test-force-exit src/routes/__qa__/routeShadowing.test.ts",
+    "test:candle-depth": "node ../../scripts/validation/run-named-tests.mjs node --import tsx --test --test-force-exit src/lib/data/__qa__/candleDepthSummary.test.ts",
     "test:forecast-integrity": "node --import tsx --test --test-force-exit ../../lib/domain/src/structural/forecastIntegrity.test.ts src/lib/structural/atiValidation.test.ts"
   },
   "dependencies": {

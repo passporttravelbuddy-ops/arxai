@@ -328,3 +328,35 @@ export async function readAllCached(
     .limit(limit);
   return rows.map(rowToCandle);
 }
+
+/**
+ * One aggregate row per stored series (symbol × timeframe × source) across the
+ * whole cache: bar count, oldest/newest bar and last write. Read-only; feeds
+ * the stored-candle depth report (summarizeCandleDepth).
+ */
+export async function listStoredSeries(): Promise<
+  Array<{ symbol: string; timeframe: string; source: string; count: number; oldest: string | null; newest: string | null; lastWriteAt: string | null }>
+> {
+  const rows = await db
+    .select({
+      symbol: marketCandlesTable.symbol,
+      timeframe: marketCandlesTable.timeframe,
+      source: marketCandlesTable.source,
+      count: sql<number>`cast(count(*) as int)`,
+      oldest: sql<Date | null>`min(${marketCandlesTable.barTime})`,
+      newest: sql<Date | null>`max(${marketCandlesTable.barTime})`,
+      lastWrite: sql<Date | null>`max(${marketCandlesTable.updatedAt})`,
+    })
+    .from(marketCandlesTable)
+    .groupBy(marketCandlesTable.symbol, marketCandlesTable.timeframe, marketCandlesTable.source);
+  const toIso = (d: Date | null | undefined): string | null => (d ? new Date(d).toISOString() : null);
+  return rows.map((r) => ({
+    symbol: r.symbol,
+    timeframe: r.timeframe,
+    source: r.source,
+    count: r.count,
+    oldest: toIso(r.oldest),
+    newest: toIso(r.newest),
+    lastWriteAt: toIso(r.lastWrite),
+  }));
+}
