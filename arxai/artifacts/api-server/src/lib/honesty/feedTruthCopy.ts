@@ -212,6 +212,8 @@ export function maskSimulatorMarketAnalysis(
     invalidationReason: "",
     rulesPassed: [],
     rulesFailed: [],
+    // The verdict names the side ("This BUY call ..."): withheld with the call.
+    directionEdge: { status: "no_call", actionable: false, reason: null, probability: null, n: 0, breakEven: null, source: "none" },
     withheld: true,
   };
 }

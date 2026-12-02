@@ -48,6 +48,7 @@ import {
   type CalibrationStamp,
 } from "./calibration/cache.js";
 import { rankByMeasuredTier, type MeasuredRankBasis } from "./ranking/measuredRank.js";
+import { directionEdgeVerdict } from "./edge/directionEdge.js";
 import {
   SCANNER_TIMEFRAMES,
   buildTimeframeCoverage,
@@ -684,33 +685,12 @@ function lowOpportunityScoreReason(opp: ScannerOpportunity): string {
  * rate of (1 + c) / (rr + 1).
  */
 export function edgeEvidenceShortfall(opp: ScannerOpportunity): string | null {
-  const side = opp.recommendedAction;
-  if (side !== "BUY" && side !== "SELL") return null;
-  const cal = opp.calibration;
-  const setups = `${side} setups on ${opp.symbol} ${opp.timeframe}`;
-  const watch = "Treat it as a watch idea, not a trade.";
-  if (!cal || cal.status !== "measured" || cal.probability == null || !Number.isFinite(cal.probability)) {
-    return `ARX has no measured record that ${setups} like this one win (${cal?.label ?? "unmeasured (N=0)"}). ${watch}`;
-  }
-  const pct = (x: number) => `${Math.round(x * 100)}%`;
-  if (!cal.edgeDetected) {
-    return `Scanner calls like this won ${pct(cal.probability)} of the time (N=${cal.n}), the base rate for all of them: ` +
-      `the score did not pick better ones out of sample. ${watch}`;
-  }
-  const risk = Math.abs(opp.entry - opp.stopLoss);
-  const reward = Math.abs(opp.takeProfit - opp.entry);
-  if (!(risk > 0) || !(reward > 0) || !Number.isFinite(risk) || !Number.isFinite(reward)) {
-    return `The measured win rate ${cal.label} cannot be checked against this plan: it has no valid stop and target distance. ${watch}`;
-  }
-  const rr = reward / risk;
-  const costR = opp.spreadCheck?.costR;
-  const cost = costR != null && Number.isFinite(costR) && costR > 0 ? costR : 0;
-  const needed = (1 + cost) / (rr + 1);
-  if (cal.probability <= needed) {
-    const after = cost > 0 ? ` after a spread costing ${pct(cost)} of the risk` : "";
-    return `The measured win rate ${cal.label} is not above the ${pct(needed)} this ${rr.toFixed(1)}R plan needs to break even${after}. ${watch}`;
-  }
-  return null;
+  const v = directionEdgeVerdict({
+    side: opp.recommendedAction, symbol: opp.symbol, timeframe: opp.timeframe,
+    calibration: opp.calibration, entry: opp.entry, stopLoss: opp.stopLoss, takeProfit: opp.takeProfit,
+    costR: opp.spreadCheck?.costR, engine: "Scanner",
+  });
+  return v.actionable || v.status === "no_call" ? null : v.reason;
 }
 
 export function computeFinalRead(

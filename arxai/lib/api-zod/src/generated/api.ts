@@ -14964,6 +14964,37 @@ export const RunBrainAnalysisResponse = zod.object({
   macroDetails: zod.record(zod.string(), zod.unknown()).optional(),
   sessionDetails: zod.record(zod.string(), zod.unknown()).optional(),
   newsDetails: zod.record(zod.string(), zod.unknown()).optional(),
+  directionEdge: zod
+    .object({
+      status: zod.enum([
+        "no_call",
+        "simulated",
+        "unmeasured",
+        "no_edge",
+        "no_plan",
+        "below_breakeven",
+        "measured_edge",
+      ]),
+      actionable: zod.boolean().describe("True only for measured_edge."),
+      reason: zod
+        .string()
+        .nullable()
+        .describe("Plain-English sentence; null when actionable or no call."),
+      probability: zod
+        .number()
+        .nullable()
+        .describe("Measured probability (0-1) behind the verdict."),
+      n: zod.number().describe("Graded calls behind the verdict."),
+      breakEven: zod
+        .number()
+        .nullable()
+        .describe("Win rate this plan needs to break even."),
+      source: zod.string().describe("Where N came from (the fit's source)"),
+    })
+    .optional()
+    .describe(
+      "Whether a BUY or SELL call is a trade idea or a watch idea. A call is a trade idea only when its engine's graded outcome record shows a measured probability, a score that beat the base rate out of sample, and a win rate above the plan's break-even after the spread. Display only: the raw call is unchanged.",
+    ),
 });
 
 /**
