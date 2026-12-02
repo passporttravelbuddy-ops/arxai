@@ -21,6 +21,7 @@
     "test:live-test-cycle-nudge": "node ../../scripts/validation/run-named-tests.mjs vitest run src/components/live/ControlledLiveTestButton.test.tsx",
     "test:live-positions-error-state": "node ../../scripts/validation/run-named-tests.mjs vitest run src/components/live/OpenLivePositions.errorState.test.tsx src/components/dashboard/trade/TradePanels.positionsError.test.tsx",
     "test:one-click-consent": "node ../../scripts/validation/run-named-tests.mjs vitest run src/components/mt5/OneClickToggleCard.consent.test.tsx src/components/mt5/OneClickToggleCard.honest-reason.test.tsx src/pages/admin/one-click-controls.revoke.test.tsx",
+    "test:mission-figure-basis": "node ../../scripts/validation/run-named-tests.mjs vitest run src/pages/profitMissionFigureBasis.test.tsx",
     "test:admin-hub-routes": "node ../../scripts/validation/run-named-tests.mjs vitest run src/pages/admin/admin-hub.routes.test.ts",
     "test:investor-weekly-story": "node ../../scripts/validation/run-named-tests.mjs vitest run src/pages/investor.weeklyStory.test.tsx",
     "test:execution-preview": "node ../../scripts/validation/run-named-tests.mjs vitest run src/components/live/ExecutionPreviewPanel.test.tsx",

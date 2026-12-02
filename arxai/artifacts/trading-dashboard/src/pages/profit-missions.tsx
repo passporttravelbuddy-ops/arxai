@@ -627,6 +627,7 @@ export function FeasibilityPanel({
           <Metric label="Recommended profile" value={f.recommendedRiskProfile} />
           <Metric label="Mission type" value={f.missionType.replace(/_/g, " ")} />
         </div>
+        <p className="text-xs text-muted-foreground" data-testid="feasibility-score-basis">{FEASIBILITY_SCORE_BASIS}</p>
         {mismatch.mismatch && mismatch.explanation && (
           <CompactAlert
             tone="warning"
@@ -653,6 +654,18 @@ export function FeasibilityPanel({
     </Card>
   );
 }
+
+// ── Figure basis (roadmap 2026-12-02, A4) ───────────────────────────────────
+// What two figures are, so neither reads as a measured chance or a broker lock.
+// lib/domain profit-mission/feasibilityEngine.ts: feasibility = 100 x
+// exp(-required daily return / 3.5); risk = 100 - feasibility, plus fixed
+// additions for the profile, a small account and a short timeframe.
+export const FEASIBILITY_SCORE_BASIS =
+  "Feasibility and risk scores are fixed formulas: feasibility falls as the required daily return rises, and risk adds " +
+  "points for an aggressive profile, a small account and a short timeframe. They are not a measured chance of reaching the target.";
+// profitMilestones.ts: lockedProfit = max(0, realised profit).
+export const LOCKED_PROFIT_BASIS =
+  "Locked profit is the profit from closed mission trades, never below zero. It is not held aside: later trades can still lose it.";
 
 // ── Probability panel ────────────────────────────────────────────────────────
 // A chance of reaching the target is shown only when it is measured from graded
@@ -1395,7 +1408,7 @@ export function ExposureSummary({ exposure }: { exposure: MissionExposureAggrega
 // Display-only. Composed server-side from REALISED CLOSED profit only (never
 // floating). The protection ladder can only tighten risk after milestones /
 // giveback; compounding never boosts during drawdown or after a single win.
-function ProtectionPanel({ protection }: { protection: MissionProtectionSnapshot }) {
+export function ProtectionPanel({ protection }: { protection: MissionProtectionSnapshot }) {
   const m = protection.milestone;
   const c = protection.compounding;
   return (
@@ -1419,6 +1432,7 @@ function ProtectionPanel({ protection }: { protection: MissionProtectionSnapshot
         <Metric label="Peak realised" value={money(m.peakRealisedProfit)} testId="metric-peak-realised" />
         <Metric label="Min setup tier" value={m.minSetupTier} testId="metric-min-tier" />
       </div>
+      <p className="text-xs text-muted-foreground" data-testid="locked-profit-basis">{LOCKED_PROFIT_BASIS}</p>
       {m.stopAndLock && (
         <CompactAlert
           tone="success"
