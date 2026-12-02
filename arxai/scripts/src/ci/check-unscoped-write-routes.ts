@@ -1,0 +1,117 @@
+import { readFileSync, readdirSync } from "node:fs";
+import { join } from "node:path";
+import { read, rel, reportResult, ROOT, type CheckResult } from "./_lib.js";
+
+// Unscoped write-route tripwire (roadmap 2026-12-02, B1).
+//
+// The global gate only rejects anonymous callers, and the product-role gate
+// covers only the /admin namespace. A POST/PUT/PATCH/DELETE handler with no
+// user or role check is therefore callable by EVERY signed-in user. That is
+// fine for a pure calculator (body in, result out) and wrong for anything that
+// writes state other users read: PATCH /strategies changed the strategy table
+// every user shares, and feature announcements were keyed by a client header.
+//
+// Every such handler must either carry a guard (route middleware, a
+// router-level `router.use(<path>, require…)`, or a role/user read inside the
+// handler) or be listed in unscoped-write-routes.allowlist.json with the
+// reviewed reason it is safe. New unguarded handlers and stale allowlist
+// entries both fail, so the list stays the reviewed truth.
+//
+// Static scan: it proves a guard is referenced, not that it is correct.
+
+const ROUTES = join(ROOT, "artifacts/api-server/src/routes");
+const ALLOWLIST = join(ROOT, "scripts/src/ci/unscoped-write-routes.allowlist.json");
+
+const GUARD = /\.authUser\b|\b(requireAdmin|requireOperator|requireOwner|requireUser|requireRole|requireAuth\w*|requireBridge\w*|bridgeAuth\w*|readRoleFromRequest|checkPermission|authUserOf|getUserId|userIdFrom\w*|requireInvestor\w*|denyInvestor\w*|requireSignedIn\w*|requireAdminProductRole|ownerScope\w*|userIdOf\w*|resolveUserId\w*|currentUserId\w*)\b/;
+const HANDLER = /router\.(post|put|patch|delete)\(\s*["'`]([^"'`]+)["'`]/g;
+
+function stripComments(src: string): string {
+  return src.replace(/\/\*[\s\S]*?\*\//g, "").split("\n").map((l) => {
+    const i = l.indexOf("//");
+    return i >= 0 && !/["'`][^"'`]*\/\//.test(l.slice(0, i + 2)) ? l.slice(0, i) : l;
+  }).join("\n");
+}
+
+/** Path prefixes guarded for the whole router by `router.use("<prefix>", require…)`. */
+function routerLevelGuards(code: string): string[] {
+  const out: string[] = [];
+  for (const m of code.matchAll(/router\.use\(\s*["'`]([^"'`]+)["'`]\s*,([^)]*)\)/g)) {
+    if (GUARD.test(m[2]!)) out.push(m[1]!);
+  }
+  return out;
+}
+
+/**
+ * Local helpers that are themselves guards: a function in the same file whose
+ * body references a guard (two levels deep), e.g. getTrade(id, req) calling
+ * ownerScope(req), or uid(req) reading req.authUser.
+ */
+function localGuardHelpers(code: string): RegExp | null {
+  const defs = [...code.matchAll(/(?:^|\n)\s*(?:export\s+)?(?:async\s+)?(?:function\s+(\w+)\s*\(|const\s+(\w+)\s*=\s*(?:async\s*)?(?:\([^)]*\)|\w+)\s*(?::[^=]+)?=>)/g)]
+    .map((m, i, all) => ({ name: (m[1] ?? m[2])!, body: code.slice(m.index!, i + 1 < all.length ? all[i + 1]!.index! : code.length) }));
+  const names = new Set<string>();
+  for (let depth = 0; depth < 2; depth++) {
+    const local = names.size ? new RegExp(`\\b(${[...names].join("|")})\\s*\\(`) : null;
+    for (const d of defs) {
+      const body = d.body.replace(HANDLER, "");
+      if (!names.has(d.name) && (GUARD.test(body) || (local && local.test(body)))) names.add(d.name);
+    }
+  }
+  return names.size ? new RegExp(`\\b(${[...names].join("|")})\\s*\\(`) : null;
+}
+
+export function findUnscopedWriteRoutes(): string[] {
+  const found: string[] = [];
+  for (const name of readdirSync(ROUTES).sort()) {
+    if (!name.endsWith(".ts") || name.endsWith(".test.ts")) continue;
+    const code = stripComments(read(join(ROUTES, name)));
+    const prefixGuards = routerLevelGuards(code);
+    const fileWide = /router\.use\(\s*(require\w+|bridgeAuth\w*)\s*\)/.test(code);
+    const matches = [...code.matchAll(HANDLER)];
+    const helpers = localGuardHelpers(code);
+    matches.forEach((m, i) => {
+      const [, method, path] = m;
+      if (path!.startsWith("/admin")) return; // central product-role gate
+      if (fileWide || prefixGuards.some((p) => path === p || path!.startsWith(`${p}/`))) return;
+      const end = i + 1 < matches.length ? matches[i + 1]!.index! : code.length;
+      const segment = code.slice(m.index!, end);
+      if (GUARD.test(segment) || (helpers && helpers.test(segment))) return;
+      found.push(`${name} ${method!.toUpperCase()} ${path}`);
+    });
+  }
+  return found;
+}
+
+export function checkUnscopedWriteRoutes(): CheckResult {
+  const violations: string[] = [];
+  const allow = JSON.parse(readFileSync(ALLOWLIST, "utf8")) as { routes: Record<string, string> };
+  for (const [route, reason] of Object.entries(allow.routes)) {
+    if (!reason || reason.trim().length < 10) violations.push(`${rel(ALLOWLIST)} → "${route}" has no reviewed reason`);
+  }
+  const found = findUnscopedWriteRoutes();
+  for (const route of found) {
+    if (!(route in allow.routes)) {
+      violations.push(`${route} → write route with no user or role check; add a guard, or review it and add it with a reason to ${rel(ALLOWLIST)}`);
+    }
+  }
+  const foundSet = new Set(found);
+  for (const route of Object.keys(allow.routes)) {
+    if (!foundSet.has(route)) violations.push(`${rel(ALLOWLIST)} → stale entry "${route}" (now guarded or removed); delete it`);
+  }
+  return {
+    name: "unscoped-write-routes",
+    ok: violations.length === 0,
+    violations,
+    notes: [`${found.length} reviewed unguarded write routes (pure calculators or server-computed writes)`],
+  };
+}
+
+if (import.meta.url === `file://${process.argv[1]}`) {
+  if (process.argv.includes("--list")) {
+    for (const r of findUnscopedWriteRoutes()) console.log(r); // eslint-disable-line no-console
+  } else {
+    const r = checkUnscopedWriteRoutes();
+    reportResult(r);
+    process.exit(r.ok ? 0 : 1);
+  }
+}

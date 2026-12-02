@@ -79,7 +79,8 @@
     "test:smart-chart-analysis": "node ../../scripts/validation/run-named-tests.mjs vitest run src/lib/chart-engine/smartChartAnalysis.test.ts src/lib/chart-engine/smartChartAnalysis.catalogue.test.ts",
     "test:performance": "node ../../scripts/validation/run-named-tests.mjs vitest run src/pages/admin-diagnostics.performance.test.tsx",
     "test:build-config": "node --test tests/buildConfig.test.mjs",
-    "test:native-account-report": "node ../../scripts/validation/run-named-tests.mjs vitest run src/pages/mt5-bridge.nativeAccountReport.test.tsx"
+    "test:native-account-report": "node ../../scripts/validation/run-named-tests.mjs vitest run src/pages/mt5-bridge.nativeAccountReport.test.tsx",
+    "test:strategy-settings-truth": "node ../../scripts/validation/run-named-tests.mjs vitest run src/pages/strategySettingsTruth.test.tsx"
   },
   "devDependencies": {
     "@hookform/resolvers": "^5.9.2",

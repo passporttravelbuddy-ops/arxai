@@ -4675,9 +4675,35 @@ export const GetStrategiesResponseItem = zod.object({
   id: zod.number(),
   name: zod.string(),
   description: zod.string(),
-  enabled: zod.boolean(),
-  winRate: zod.number(),
-  totalSignals: zod.number(),
+  enabled: zod
+    .boolean()
+    .describe(
+      "Stored setting. The scanner and Eleanor do not read it (they evaluate every family); Bot Control lists only enabled strategies.",
+    ),
+  winRate: zod
+    .number()
+    .nullable()
+    .describe(
+      "Measured hit rate (%) of this family's graded calls, pooled over markets and timeframes; null when not measured.",
+    ),
+  totalSignals: zod
+    .number()
+    .nullable()
+    .describe(
+      "Number of graded calls behind winRate; null when there is no fit.",
+    ),
+  edgeDetected: zod
+    .boolean()
+    .nullable()
+    .describe(
+      "Whether the calibration fit found a measured edge; null when not measured.",
+    ),
+  measurementSource: zod
+    .string()
+    .nullable()
+    .describe(
+      "Where the graded calls came from (for example historical_replay); null when not measured.",
+    ),
   parameters: zod.record(zod.string(), zod.unknown()).optional(),
 });
 export const GetStrategiesResponse = zod.array(GetStrategiesResponseItem);
@@ -4695,9 +4721,35 @@ export const UpdateStrategyResponse = zod.object({
   id: zod.number(),
   name: zod.string(),
   description: zod.string(),
-  enabled: zod.boolean(),
-  winRate: zod.number(),
-  totalSignals: zod.number(),
+  enabled: zod
+    .boolean()
+    .describe(
+      "Stored setting. The scanner and Eleanor do not read it (they evaluate every family); Bot Control lists only enabled strategies.",
+    ),
+  winRate: zod
+    .number()
+    .nullable()
+    .describe(
+      "Measured hit rate (%) of this family's graded calls, pooled over markets and timeframes; null when not measured.",
+    ),
+  totalSignals: zod
+    .number()
+    .nullable()
+    .describe(
+      "Number of graded calls behind winRate; null when there is no fit.",
+    ),
+  edgeDetected: zod
+    .boolean()
+    .nullable()
+    .describe(
+      "Whether the calibration fit found a measured edge; null when not measured.",
+    ),
+  measurementSource: zod
+    .string()
+    .nullable()
+    .describe(
+      "Where the graded calls came from (for example historical_replay); null when not measured.",
+    ),
   parameters: zod.record(zod.string(), zod.unknown()).optional(),
 });
 
@@ -4712,9 +4764,35 @@ export const ResetStrategiesResponseItem = zod.object({
   id: zod.number(),
   name: zod.string(),
   description: zod.string(),
-  enabled: zod.boolean(),
-  winRate: zod.number(),
-  totalSignals: zod.number(),
+  enabled: zod
+    .boolean()
+    .describe(
+      "Stored setting. The scanner and Eleanor do not read it (they evaluate every family); Bot Control lists only enabled strategies.",
+    ),
+  winRate: zod
+    .number()
+    .nullable()
+    .describe(
+      "Measured hit rate (%) of this family's graded calls, pooled over markets and timeframes; null when not measured.",
+    ),
+  totalSignals: zod
+    .number()
+    .nullable()
+    .describe(
+      "Number of graded calls behind winRate; null when there is no fit.",
+    ),
+  edgeDetected: zod
+    .boolean()
+    .nullable()
+    .describe(
+      "Whether the calibration fit found a measured edge; null when not measured.",
+    ),
+  measurementSource: zod
+    .string()
+    .nullable()
+    .describe(
+      "Where the graded calls came from (for example historical_replay); null when not measured.",
+    ),
   parameters: zod.record(zod.string(), zod.unknown()).optional(),
 });
 export const ResetStrategiesResponse = zod.array(ResetStrategiesResponseItem);

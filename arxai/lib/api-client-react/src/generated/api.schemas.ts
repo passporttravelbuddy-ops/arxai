@@ -9887,9 +9887,16 @@ export interface Strategy {
   id: number;
   name: string;
   description: string;
+  /** Stored setting. The scanner and Eleanor do not read it (they evaluate every family); Bot Control lists only enabled strategies. */
   enabled: boolean;
-  winRate: number;
-  totalSignals: number;
+  /** Measured hit rate (%) of this family's graded calls, pooled over markets and timeframes; null when not measured. */
+  winRate: number | null;
+  /** Number of graded calls behind winRate; null when there is no fit. */
+  totalSignals: number | null;
+  /** Whether the calibration fit found a measured edge; null when not measured. */
+  edgeDetected: boolean | null;
+  /** Where the graded calls came from (for example historical_replay); null when not measured. */
+  measurementSource: string | null;
   parameters?: StrategyParameters;
 }
 

@@ -46,6 +46,14 @@ export function clearCalibrationCache(): void {
   loadedAt = null;
 }
 
+/** One cached fit with its source and provenance (calibrationLookup exposes only fit + version). */
+export const cachedFitReader = {
+  get: (key: string): CachedFit | undefined => {
+    const entry = fits.get(key);
+    return entry ? structuredClone(entry) : undefined;
+  },
+};
+
 export function calibrationCacheEntries(): [string, CachedFit][] {
   return structuredClone([...fits.entries()]);
 }

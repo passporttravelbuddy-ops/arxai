@@ -4,6 +4,9 @@ import { strategiesTable } from "@workspace/db";
 import { eq } from "drizzle-orm";
 import { GetStrategiesResponse, UpdateStrategyBody } from "@workspace/api-zod";
 import { z } from "zod/v4";
+import { requireAdmin } from "../lib/security/middleware.js";
+import { cachedFitReader } from "../lib/calibration/cache.js";
+import { toStrategyView } from "../lib/strategies/strategyView.js";
 
 const router = Router();
 
@@ -137,10 +140,7 @@ async function ensureStrategiesExist() {
 router.get("/strategies", async (req, res) => {
   try {
     const strategies = await ensureStrategiesExist();
-    const data = GetStrategiesResponse.parse(strategies.map((s) => ({
-      ...s,
-      parameters: s.parameters as Record<string, unknown>,
-    })));
+    const data = GetStrategiesResponse.parse(strategies.map((s) => toStrategyView(s, cachedFitReader)));
     return res.json(data);
   } catch (err) {
     req.log.error(err);
@@ -149,8 +149,9 @@ router.get("/strategies", async (req, res) => {
 });
 
 // ─── PATCH /strategies ────────────────────────────────────────────────────────
+// Admin only, like POST/DELETE /strategies: the table is shared by every user.
 
-router.patch("/strategies", async (req, res) => {
+router.patch("/strategies", requireAdmin, async (req, res) => {
   try {
     const body = UpdateStrategyBody.parse(req.body);
     const updated = await db
@@ -159,10 +160,7 @@ router.patch("/strategies", async (req, res) => {
       .where(eq(strategiesTable.id, body.id))
       .returning();
     if (!updated[0]) { return res.status(404).json({ error: "Strategy not found" }); }
-    const data = GetStrategiesResponse.parse([{
-      ...updated[0],
-      parameters: updated[0].parameters as Record<string, unknown>,
-    }]);
+    const data = GetStrategiesResponse.parse([toStrategyView(updated[0], cachedFitReader)]);
     return res.json(data[0]);
   } catch (err) {
     req.log.error(err);
@@ -174,7 +172,7 @@ router.patch("/strategies", async (req, res) => {
 
 const ResetBody = z.object({ marketType: z.enum(["forex", "indices", "stocks", "synthetic"]) });
 
-router.post("/strategies/reset", async (req, res) => {
+router.post("/strategies/reset", requireAdmin, async (req, res) => {
   try {
     const { marketType } = ResetBody.parse(req.body);
     const preset = MARKET_PRESETS[marketType];
@@ -191,10 +189,7 @@ router.post("/strategies/reset", async (req, res) => {
         .returning();
       if (u) updated.push(u);
     }
-    const data = GetStrategiesResponse.parse(updated.map((s) => ({
-      ...s,
-      parameters: s.parameters as Record<string, unknown>,
-    })));
+    const data = GetStrategiesResponse.parse(updated.map((s) => toStrategyView(s, cachedFitReader)));
     return res.json(data);
   } catch (err) {
     req.log.error(err);
