@@ -78,6 +78,7 @@
     "test:chart-signals-20261104": "node ../../scripts/validation/run-named-tests.mjs vitest run src/hooks/useChartSetupPreview.expiry.test.ts src/lib/ai-chart-commands.test.ts src/components/charts/chart-setup-signal-strip.test.tsx src/components/charts/ChartSetupPreviewPanel.scannerChip.test.tsx src/hooks/useAiChartOverlays.eleanorExpiry.test.ts src/components/charts/ChartAiOverlayPanel.scannerStatus.test.tsx src/components/charts/ChartDecisionReceiptsPanel.test.tsx",
     "test:smart-chart-analysis": "node ../../scripts/validation/run-named-tests.mjs vitest run src/lib/chart-engine/smartChartAnalysis.test.ts src/lib/chart-engine/smartChartAnalysis.catalogue.test.ts",
     "test:performance": "node ../../scripts/validation/run-named-tests.mjs vitest run src/pages/admin-diagnostics.performance.test.tsx",
+    "test:brain-direction-edge": "node ../../scripts/validation/run-named-tests.mjs vitest run src/pages/brainDirectionEdge.test.tsx",
     "test:build-config": "node --test tests/buildConfig.test.mjs",
     "test:native-account-report": "node ../../scripts/validation/run-named-tests.mjs vitest run src/pages/mt5-bridge.nativeAccountReport.test.tsx"
   },

@@ -502,6 +502,18 @@ export default function BrainAnalysis() {
                 </div>
               </div>
 
+              {/* Direction edge (roadmap A1): a BUY or SELL without a measured,
+                  profitable record of calls like it is a watch idea. An older
+                  server without the verdict is read the same way. */}
+              {result.direction !== "WAIT" && result.directionEdge?.actionable !== true && (
+                <div data-testid="brain-direction-edge" className="mt-3 rounded-md border border-amber-800/40 bg-amber-950/30 px-3 py-2 text-xs text-amber-300">
+                  <p className="font-semibold">Watch idea, not a trade</p>
+                  <p className="mt-0.5 text-amber-200/90">
+                    {result.directionEdge?.reason ?? "ARX has no measured record that Market Brain calls like this one win."}
+                  </p>
+                </div>
+              )}
+
               {/* Trade Levels */}
               {result.direction !== "WAIT" && (
                 <div className="mt-4 grid grid-cols-3 gap-3 border-t border-zinc-800 pt-4">
