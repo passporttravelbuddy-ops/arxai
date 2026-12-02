@@ -236,6 +236,7 @@
     "test:vol-forecast-research": "tsx ./src/volForecastResearchTest.ts",
     "test:session-edge-research": "tsx ./src/sessionEdgeResearchTest.ts",
     "test:risk-tools": "tsx ./src/riskToolsTest.ts",
+    "test:vol-sizing-shrink": "tsx ./src/volSizingShrinkTest.ts",
     "test:money-truth": "tsx ./src/moneyTruthTest.ts",
     "test:black-box-features": "tsx ./src/blackBoxFeaturesTest.ts",
     "test:event-log-db": "tsx ./src/eventLogDbTest.ts",
