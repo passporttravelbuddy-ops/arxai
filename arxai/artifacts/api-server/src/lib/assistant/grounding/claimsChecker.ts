@@ -434,14 +434,22 @@ export function checkSegment(seg: Segment, idx: EvidenceIndex): { claims: Claim[
     // A standalone imperative may follow its example cue on the preceding
     // line. Only repeat the user's own side, instrument and size; never infer
     // an observed price or an execution from that requested command.
-    const command = /(?:^\s*|\benter:\s*)(?:\*\*|`)?(buy|sell)\s+[A-Z][A-Z0-9_/-]*\s+\d+(?:\.\d+)?(?:\*\*|`)?[.!]?\s*$/i.exec(raw);
+    // An inline example cue ("for example: **buy EURUSD 0.10**.") counts too.
+    const command = /(?:^\s*|\benter:\s*|\b(?:for example|for instance|e\.g\.|such as)\s*[:,]?\s*)(?:\*\*|`)?(buy|sell)\s+[A-Z][A-Z0-9_/-]*\s+\d+(?:\.\d+)?(?:\*\*|`)?[.!]?\s*$/i.exec(raw);
     const requestedCommand = !!command && !!symbol && namedSymbols(idx.userText, idx).includes(symbol)
       && localStart >= command.index
       && new RegExp(`\\b${command[1]}\\b`, "i").test(idx.userText);
+    // An offered preview of the user's own instrument and size ("- preview the
+    // setup/risk on **EURUSD 0.10**") repeats the request; the size must still
+    // equal the user's (only user evidence can ground it) and the instrument
+    // must be one the user named.
+    const requestedPreview = !!symbol && namedSymbols(idx.userText, idx).includes(symbol)
+      && /(?:^\s*(?:[-*•]|\d{1,2}[.)])\s+|\bI\s+(?:can|could)\b)/i.test(raw)
+      && /\bpreview\s+(?:the\s+)?(?:setup|risk|trade|order)(?:\s*\/\s*(?:setup|risk|trade|order))?\s+(?:on|for)\s+(?:\*\*|`)?[A-Z][A-Z0-9_/-]*\s*$/i.test(clause.before);
     const requestedIdLookup = Number.isInteger(value) && value >= 100
       && /\b(?:look up|check|search for)\s+(?:the\s+)?(?:action|order|ticket)\s*(?:\*\*)?\s*$/i.test(clause.before);
     const userEcho = /you (?:asked|said|provided|requested|mentioned)|your (?:requested|specified)|^\s*(?:Risking|If you risk)\b/i.test(raw)
-      || requestedRiskCheck || conditionalUserId || requestedCommand || requestedIdLookup;
+      || requestedRiskCheck || conditionalUserId || requestedCommand || requestedPreview || requestedIdLookup;
     // A global book count before a colon/list is not the following market's
     // price. Allow only explicit trade/position count fields in this grammar;
     // an already named instrument still requires scoped evidence.

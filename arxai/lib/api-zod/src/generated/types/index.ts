@@ -637,6 +637,8 @@ export * from "./dailyPerformance";
 export * from "./dataProviderStatus";
 export * from "./deleteAdminInvestorStatementParams";
 export * from "./deleteResult";
+export * from "./directionEdge";
+export * from "./directionEdgeStatus";
 export * from "./discrepancyActionReq";
 export * from "./discrepancyActionReqAction";
 export * from "./earlyTrendReading";

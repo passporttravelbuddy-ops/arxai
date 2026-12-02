@@ -6,6 +6,7 @@
  * OpenAPI spec version: 0.1.0
  */
 import type { ConfluenceResult } from "./confluenceResult";
+import type { DirectionEdge } from "./directionEdge";
 import type { MarketBrainResultDirection } from "./marketBrainResultDirection";
 import type { MarketBrainResultMacroDetails } from "./marketBrainResultMacroDetails";
 import type { MarketBrainResultNewsDetails } from "./marketBrainResultNewsDetails";
@@ -40,4 +41,5 @@ export interface MarketBrainResult {
   macroDetails?: MarketBrainResultMacroDetails;
   sessionDetails?: MarketBrainResultSessionDetails;
   newsDetails?: MarketBrainResultNewsDetails;
+  directionEdge?: DirectionEdge;
 }

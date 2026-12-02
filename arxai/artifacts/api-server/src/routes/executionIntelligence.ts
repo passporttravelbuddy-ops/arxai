@@ -4,6 +4,7 @@
 // Advisory only. Cannot place trades. Vault-logs every decision.
 // ═══════════════════════════════════════════════════════════════════════════
 
+import { requireAdmin } from "../lib/security/middleware.js";
 import { Router, type IRouter, type Request, type Response } from "express";
 import { z } from "zod/v4";
 import {
@@ -27,6 +28,8 @@ const router: IRouter = Router();
 // In-memory rolling history (per-process). Source of truth is the Black Box
 // Vault; this is a convenience cache for scorecard / learning endpoints.
 const HISTORY_MAX = 500;
+// One history for the whole server (not per user): only admins add to it or
+// read scorecards built from it.
 const reportHistory: PostTradeExecutionReport[] = [];
 function pushHistory(r: PostTradeExecutionReport): void {
   reportHistory.push(r);
@@ -77,7 +80,7 @@ router.post("/execution-intel/pre-trade-estimate", async (req: Request, res: Res
 });
 
 // ─── POST /api/execution-intel/post-trade-report ─────────────────────────
-router.post("/execution-intel/post-trade-report", async (req: Request, res: Response) => {
+router.post("/execution-intel/post-trade-report", requireAdmin, async (req: Request, res: Response) => {
   let body: z.infer<typeof PostTradeInputSchema>;
   try { body = PostTradeInputSchema.parse(req.body); }
   catch (err) { res.status(400).json({ error: "invalid body", detail: String(err) }); return; }
@@ -122,7 +125,7 @@ router.post("/execution-intel/post-trade-report", async (req: Request, res: Resp
 
 // ─── POST /api/execution-intel/broker-scorecard ──────────────────────────
 const ScorecardBodySchema = z.object({ brokerId: BrokerIdSchema }).strict();
-router.post("/execution-intel/broker-scorecard", async (req: Request, res: Response) => {
+router.post("/execution-intel/broker-scorecard", requireAdmin, async (req: Request, res: Response) => {
   let body: z.infer<typeof ScorecardBodySchema>;
   try { body = ScorecardBodySchema.parse(req.body); }
   catch (err) { res.status(400).json({ error: "invalid body", detail: String(err) }); return; }
@@ -149,7 +152,7 @@ router.post("/execution-intel/broker-scorecard", async (req: Request, res: Respo
 
 // ─── POST /api/execution-intel/learning-report ───────────────────────────
 const EmptyBodySchema = z.object({}).strict();
-router.post("/execution-intel/learning-report", async (req: Request, res: Response) => {
+router.post("/execution-intel/learning-report", requireAdmin, async (req: Request, res: Response) => {
   try { EmptyBodySchema.parse(req.body ?? {}); }
   catch (err) { res.status(400).json({ error: "invalid body", detail: String(err) }); return; }
   const report = buildExecutionLearningReport(reportHistory);
@@ -161,7 +164,7 @@ const SelectTacticBodySchema = z.object({
   preTrade: PreTradeInputSchema,
   brokerId: BrokerIdSchema,
 }).strict();
-router.post("/execution-intel/select-tactic", async (req: Request, res: Response) => {
+router.post("/execution-intel/select-tactic", requireAdmin, async (req: Request, res: Response) => {
   let body: z.infer<typeof SelectTacticBodySchema>;
   try { body = SelectTacticBodySchema.parse(req.body); }
   catch (err) { res.status(400).json({ error: "invalid body", detail: String(err) }); return; }
@@ -193,7 +196,7 @@ router.post("/execution-intel/select-tactic", async (req: Request, res: Response
 
 // ─── Test-only reset ─────────────────────────────────────────────────────
 // Gated to non-production envs; always returns canPlaceTrades:false; strict body.
-router.post("/execution-intel/_test/reset-history", (req: Request, res: Response) => {
+router.post("/execution-intel/_test/reset-history", requireAdmin, (req: Request, res: Response) => {
   if (process.env.NODE_ENV === "production") {
     res.status(404).json({ error: "not found", canPlaceTrades: false });
     return;

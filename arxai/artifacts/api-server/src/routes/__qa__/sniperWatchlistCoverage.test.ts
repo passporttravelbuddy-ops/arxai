@@ -128,6 +128,8 @@ test("an unreadable trade and unscored signals are counted, not folded into 'not
   assert.equal(gaps["reversalRisk"], 2);
   assert.equal(gaps["fakeoutRisk"], 2);
   assert.equal(gaps["volatilityRisk"], 2);
+  // Roadmap A2: the scores are rules over the trade's own numbers, not measured predictions.
+  assert.match(String(body["scoreBasis"]), /no graded record .* Use them as prompts to look at the trade, not as predictions\./);
 });
 
 // An earlier poll saw the trade in profit (stored peak > 0); now the ledger

@@ -9887,9 +9887,16 @@ export interface Strategy {
   id: number;
   name: string;
   description: string;
+  /** Stored setting. The scanner and Eleanor do not read it (they evaluate every family); Bot Control lists only enabled strategies. */
   enabled: boolean;
-  winRate: number;
-  totalSignals: number;
+  /** Measured hit rate (%) of this family's graded calls, pooled over markets and timeframes; null when not measured. */
+  winRate: number | null;
+  /** Number of graded calls behind winRate; null when there is no fit. */
+  totalSignals: number | null;
+  /** Whether the calibration fit found a measured edge; null when not measured. */
+  edgeDetected: boolean | null;
+  /** Where the graded calls came from (for example historical_replay); null when not measured. */
+  measurementSource: string | null;
   parameters?: StrategyParameters;
 }
 
@@ -12666,6 +12673,47 @@ export type MarketBrainResultSessionDetails = { [key: string]: unknown };
 
 export type MarketBrainResultNewsDetails = { [key: string]: unknown };
 
+export type DirectionEdgeStatus =
+  (typeof DirectionEdgeStatus)[keyof typeof DirectionEdgeStatus];
+
+export const DirectionEdgeStatus = {
+  no_call: "no_call",
+  simulated: "simulated",
+  unmeasured: "unmeasured",
+  no_edge: "no_edge",
+  no_plan: "no_plan",
+  below_breakeven: "below_breakeven",
+  measured_edge: "measured_edge",
+} as const;
+
+/**
+ * Whether a BUY or SELL call is a trade idea or a watch idea. A call is a trade idea only when its engine's graded outcome record shows a measured probability, a score that beat the base rate out of sample, and a win rate above the plan's break-even after the spread. Display only: the raw call is unchanged.
+ */
+export interface DirectionEdge {
+  status: DirectionEdgeStatus;
+  /** True only for measured_edge. */
+  actionable: boolean;
+  /**
+   * Plain-English sentence; null when actionable or no call.
+   * @nullable
+   */
+  reason: string | null;
+  /**
+   * Measured probability (0-1) behind the verdict.
+   * @nullable
+   */
+  probability: number | null;
+  /** Graded calls behind the verdict. */
+  n: number;
+  /**
+   * Win rate this plan needs to break even.
+   * @nullable
+   */
+  breakEven: number | null;
+  /** Where N came from (the fit's source) */
+  source: string;
+}
+
 export interface MarketBrainResult {
   symbol: string;
   category: string;
@@ -12692,6 +12740,7 @@ export interface MarketBrainResult {
   macroDetails?: MarketBrainResultMacroDetails;
   sessionDetails?: MarketBrainResultSessionDetails;
   newsDetails?: MarketBrainResultNewsDetails;
+  directionEdge?: DirectionEdge;
 }
 
 export type SymbolRegistryItemCategory =
