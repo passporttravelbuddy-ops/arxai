@@ -12934,6 +12934,24 @@ export interface VaultEventsList {
   events: VaultEvent[];
 }
 
+/**
+ * all_users for operators; otherwise the caller's own locks plus platform safety events.
+ */
+export type RiskEventsListScope =
+  (typeof RiskEventsListScope)[keyof typeof RiskEventsListScope];
+
+export const RiskEventsListScope = {
+  all_users: "all_users",
+  own_and_platform: "own_and_platform",
+} as const;
+
+export interface RiskEventsList {
+  events: VaultEvent[];
+  /** all_users for operators; otherwise the caller's own locks plus platform safety events. */
+  scope: RiskEventsListScope;
+  scopeNote: string;
+}
+
 export interface StateTransitionEntry {
   id: number;
   fromState: string;

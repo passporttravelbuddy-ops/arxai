@@ -1530,6 +1530,8 @@ export * from "./riskAuditHalt";
 export * from "./riskAuditHaltVenuesItem";
 export * from "./riskAuditMeasuredFrom";
 export * from "./riskAuditScope";
+export * from "./riskEventsList";
+export * from "./riskEventsListScope";
 export * from "./riskLock";
 export * from "./riskLockInput";
 export * from "./riskLockResult";

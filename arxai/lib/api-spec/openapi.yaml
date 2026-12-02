@@ -5757,7 +5757,7 @@ paths:
           description: Risk events list
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/VaultEventsList" }
+              schema: { $ref: "#/components/schemas/RiskEventsList" }
 
   /execution-confirmations:
     get:
@@ -21293,6 +21293,19 @@ components:
         events:
           type: array
           items: { $ref: "#/components/schemas/VaultEvent" }
+
+    RiskEventsList:
+      type: object
+      required: [events, scope, scopeNote]
+      properties:
+        events:
+          type: array
+          items: { $ref: "#/components/schemas/VaultEvent" }
+        scope:
+          type: string
+          enum: [all_users, own_and_platform]
+          description: all_users for operators; otherwise the caller's own locks plus platform safety events.
+        scopeNote: { type: string }
 
     StateTransitionEntry:
       type: object
