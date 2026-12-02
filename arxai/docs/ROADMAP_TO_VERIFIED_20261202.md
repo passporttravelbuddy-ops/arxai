@@ -11,32 +11,34 @@ owner by rule. AGENTS.md forbids broker orders, production migrations,
 deployment and merging to `main` in agent work. Tokens are typed by the owner
 only.
 
-## Status (updated 2026-12-02, end of the engineering pass)
+## Status (updated 2026-12-02, after the merges)
 
-"Fixed" means the change and its proof are in a PR into
-`ati/candidate-review-v1`. It is **works, verified** once that PR merges with
-both CI checks green. Nothing here is on `main` or deployed (C1).
+"Verified" means the change and its proof merged into
+`ati/candidate-review-v1` with both CI checks green, and CI passed again on the
+merged head (e71d49583). Nothing here is on `main` or deployed (C1).
 
 | ID | State | PR | What the audit found |
 |---|---|---|---|
-| A1 | Fixed | #171, guard #180 | Every raw BUY/SELL now carries `directionEdge` at its source. #180 adds a guard that fails CI if a builder drops it, and makes `directionEdge` required in the `MarketBrainResult` schema. |
-| A2 | Fixed | #172 | Decision surfaces say when a call or edge is not measured. The AI mentor reads through the same presenter. |
-| A3 | Fixed | #173 | Pattern copy describes shape and says it does not predict. |
-| A4 | Fixed | #174 | Feasibility score and locked profit state their formulas. Feasibility is the same across profile, size and timeframe, so it is not a measured chance. |
+| A1 | Verified | #171, guard #180 | Every raw BUY/SELL now carries `directionEdge` at its source. #180 adds a guard that fails CI if a builder drops it, and makes `directionEdge` required in the `MarketBrainResult` schema. |
+| A2 | Verified | #172 | Decision surfaces say when a call or edge is not measured. The AI mentor reads through the same presenter. |
+| A3 | Verified | #173 | Pattern copy describes shape and says it does not predict. |
+| A4 | Verified | #174 | Feasibility score and locked profit state their formulas. Feasibility is the same across profile, size and timeframe, so it is not a measured chance. |
 | A5 | Fixed | #177 | The live eval on 9cc78f09b passed (97.9%, 0 ungrounded claims reaching the user). Its 2 failures were checker false positives on the user's own order in an example or preview. Re-run on the merged candidate. |
-| B1 | Fixed | #170, #179 | #179: `GET /risk-events` returned every user's lock and trade-gate events to any signed-in user (the table has no owner column, so the static scan could not see it). The integration-test runner, including `/integration-tests/demo`, had no role check. The write-route guard missed router-level and helper guards (false negatives). It now also has a read-route guard. |
+| B1 | Verified | #170, #179 | #179: `GET /risk-events` returned every user's lock and trade-gate events to any signed-in user (the table has no owner column, so the static scan could not see it). The integration-test runner, including `/integration-tests/demo`, had no role check. The write-route guard missed router-level and helper guards (false negatives). It now also has a read-route guard. |
 | B2 | Owner | runbook §5 | The script and runbook are ready. |
 | B3 | Owner | — | The harness is ready. The owner types the app id and token. |
 | B4 | Reclassified; verifier ready | #181 | Partly **not built**. `arx_live_positions` has no realised P&L column, and the absence reconcile stamps only the close. Its write path is off unless `BROKER_ABSENCE_AUTO_RECONCILE_ENABLED=true`. The broker's figure is in bridge-v2 `DEAL_HISTORY`. Added a read-only `verify:broker-sl-close` and runbook §5.1. |
 | B5 | Owner | — | Follows C1. |
-| C1 | Owner | #165 | The release PR has to be refreshed after the merges above. Approval, migrations, deploy and the EA compile are the owner's. |
+| C1 | Owner | #165 | Refreshed to the merged candidate (529abb754); it is not behind `main`. Approval, migrations, deploy and the EA compile are the owner's. |
 | C2 | Ready for owner | #182 | The named swap script did not exist, so it was written: read-only, SymbolInfo only. Swap converts to account money per lot per night, or says why it cannot. Mission net profit had `holdsOvernight: false` hard-coded, which hid the swap of swing trades. Runbook §5.2. |
 | C3 | Owner first | — | Comes from demo fills. The B4 verifier reports exit vs stop for a broker-side SL close. |
-| C4 | Fixed | #176 | Stored candles are never deleted by the server. They accumulate only for markets someone requests: there is no background collector. Adding one is a product decision. `report:candle-depth` reports depth per market. |
+| C4 | Verified | #176 | Stored candles are never deleted by the server. They accumulate only for markets someone requests: there is no background collector. Adding one is a product decision. `report:candle-depth` reports depth per market. |
 | C5 | Pending | — | Re-measure on the merged candidate commit. |
 | C6 | Time | — | Forward SPX VolExp test, T0 2026-12-01. |
 
 Also fixed: a 1 ms clock race that failed a dashboard test at random (#175).
+24 of the 39 guard self-tests (the fixtures proving a guard can still fail) ran
+in no CI step, though some were cited as proof; #184 runs all 39 on every build.
 #178 merges #170–#177 together because they all add a step to the one-line
 root `ci` script.
 
