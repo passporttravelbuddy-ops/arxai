@@ -14,6 +14,29 @@ RUBRIC = 'scripts/arx-scorecard/rubric.json'
 def git(*args):
     return subprocess.check_output(['git', '-C', str(ROOT), *args], text=True).strip()
 
+def show(commit, path):
+    """A file at the commit, relative to this app directory.
+
+    The app may be the repository root (older Replit-line commits) or a
+    subdirectory of it (`arxai/` in the merged line). `./path` resolves from
+    ROOT; a plain path from the repository root.
+    """
+    nested = app_prefix(commit)
+    return git('show', f'{commit}:{nested}{path}')
+
+def app_prefix(commit):
+    """'arxai/' when the commit nests the app in that folder, '' when the app is the root."""
+    prefix = git('rev-parse', '--show-prefix')
+    if prefix and git('ls-tree', '--name-only', commit, '--', ROOT.as_posix()):
+        return prefix
+    return ''
+
+def app_files(commit):
+    """Every file at the commit, as paths relative to the app directory."""
+    nested = app_prefix(commit)
+    names = subprocess.check_output(['git', '-C', str(ROOT), 'ls-tree', '-r', '--name-only', '--full-tree', commit], text=True).splitlines()
+    return {n[len(nested):] for n in names if n.startswith(nested)}
+
 def evaluate(rubric, commit, evidence, evidence_dir, exists=lambda p: True):
     checks = {}
     for key, check in evidence.get('checks', {}).items():
@@ -65,9 +88,9 @@ def main():
     p.add_argument('--output', type=Path, required=True)
     a = p.parse_args()
     commit = git('rev-parse', '--verify', a.ref + '^{commit}')
-    rubric = json.loads(git('show', f'{commit}:{RUBRIC}'))
+    rubric = json.loads(show(commit, RUBRIC))
     evidence = json.loads(a.evidence.read_text()) if a.evidence else {}
-    files = set(git('ls-tree', '-r', '--name-only', commit).splitlines())
+    files = app_files(commit)
     result = evaluate(rubric, commit, evidence, a.evidence.parent if a.evidence else ROOT, files.__contains__)
     # Results excluding this metadata field are deterministic for the same inputs.
     result['measurement'] = {'at_utc': datetime.now(timezone.utc).isoformat(), 'read_only': True}
