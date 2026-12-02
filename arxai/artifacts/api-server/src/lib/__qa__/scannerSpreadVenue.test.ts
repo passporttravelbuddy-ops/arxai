@@ -105,7 +105,9 @@ test("V75_1S measured spreads on a 10-point stop: feed 0.6 passes, MT5 1.22 fail
     const now = Date.now();
     recordMt5Tick("V75_1S", { bid: mid - 1, ask: mid - 1 + spread, brokerTimeMs: now - 2000, eaUtcMs: now - 2000 }, bridge);
     recordMt5Tick("V75_1S", { bid: mid - spread / 2, ask: mid + spread / 2, brokerTimeMs: now, eaUtcMs: now }, bridge);
-    return judgeSpreadForViewer(row, ME, now);
+    // Judge after recording: the tick is stamped with its own Date.now(), which can be a
+    // millisecond past `now` and would read as a future (stale) quote.
+    return judgeSpreadForViewer(row, ME, Date.now());
   };
   assert.equal(judge(0.6).status, "PASSED");
   const mt5 = judge(1.22);
@@ -121,7 +123,7 @@ function judgeEurusd(stopDistance: number, spread = 0.0001) {
   recordMt5Tick("EURUSD", { bid: mid - spread / 2, ask: mid + spread / 2, brokerTimeMs: now - 2000, eaUtcMs: now - 2000 }, bridge);
   recordMt5Tick("EURUSD", { bid: mid - spread / 2, ask: mid + spread / 2, brokerTimeMs: now, eaUtcMs: now }, bridge);
   const row = { symbol: "EURUSD", feedSpread: undefined, entry: mid, stopLoss: mid - stopDistance } as unknown as ScannerOpportunity;
-  return judgeSpreadForViewer(row, ME, now);
+  return judgeSpreadForViewer(row, ME, Date.now()); // after recording; see the V75_1S test
 }
 
 test("the same EURUSD spread (1 pip, 0.9 bp of price) fails a 3-pip stop and passes a 20-pip stop", () => {
