@@ -15069,7 +15069,6 @@ export const RunBrainAnalysisResponse = zod.object({
         .describe("Win rate this plan needs to break even."),
       source: zod.string().describe("Where N came from (the fit's source)"),
     })
-    .optional()
     .describe(
       "Whether a BUY or SELL call is a trade idea or a watch idea. A call is a trade idea only when its engine's graded outcome record shows a measured probability, a score that beat the base rate out of sample, and a win rate above the plan's break-even after the spread. Display only: the raw call is unchanged.",
     ),
