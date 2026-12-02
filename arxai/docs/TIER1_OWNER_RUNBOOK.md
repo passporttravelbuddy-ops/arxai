@@ -450,6 +450,27 @@ DATABASE_URL=<environment the demo bridge reports to> \
 
 ---
 
+### 5.2 Broker swap table (roadmap C2) [OWNER]
+
+ARX has no swap feed. A non-scalp mission now reports its overnight swap as an
+unverified cost. To measure it:
+
+1. Compile `mt5-bridge/ARX_SwapRates_ReadOnly.mq5` in MetaEditor. It is a
+   read-only script: SymbolInfo calls only, no orders, no web request, no
+   token, no account number.
+2. Drag it onto any chart. It writes
+   `MQL5/Files/ARX_ReadOnly_MarketData/swap-rates.json`.
+3. Report it (read-only):
+
+```bash
+pnpm --filter @workspace/scripts run report:swap-rates -- "<path to swap-rates.json>" --json swap-rates-report.json
+```
+
+Exit 0 means every symbol and side converted to account money per lot per
+night. Exit 3 lists the ones that need an outside FX rate or lack a field;
+they are never shown as 0. Commit the export as evidence; wiring a measured
+swap into pre-trade cost uses this file.
+
 ## 6. P0 inspection before any future position-table work
 
 Owner decision 12: no physical merge in this phase. If position-table work is

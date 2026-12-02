@@ -370,7 +370,10 @@ export const evaluatePhase7PreChecks: Phase7Evaluator = async (args) => {
     estimatedSlippageCost: null,
     commission: null,
     swap: null,
-    holdsOvernight: false,
+    // A scalp closes intraday. Any other mission can be held over a rollover,
+    // so its swap is an unverified cost until a measured swap is supplied
+    // (roadmap C2). Saying "false" here hid that cost.
+    holdsOvernight: !isScalp,
   });
 
   // ── Exposure: this user's open positions + the proposed trade. ─────────────
@@ -602,7 +605,7 @@ export async function annotateScanProposals(args: {
       estimatedSlippageCost: null,
       commission: null,
       swap: null,
-      holdsOvernight: false,
+      holdsOvernight: !isScalp,
     });
 
     let exposure: ExposureVerdict | null = null;

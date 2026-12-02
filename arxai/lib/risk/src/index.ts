@@ -57,3 +57,4 @@ export {
 } from "./volForecast.js";
 export type { VolBar, VolModelKey, VolForecastConfig, FittedVolModels, SeasonalProfile } from "./volForecast.js";
 export * from "./tradeGates.js";
+export * from "./swap.js";
