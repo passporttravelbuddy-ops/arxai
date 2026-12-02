@@ -22,6 +22,7 @@ import { aiEntryPolicyReason, paperEntryPolicyReason } from "../safety/entryPoli
 import { readPaperEntryPosture } from "../safety/platformSwitches.js";
 import { classifyHeartbeatAgeMs, MT5_CLOSE_HEARTBEAT_ALLOWANCE_MS, heartbeatAllowsRiskReducingClose } from "../brokerHub/freshness.js";
 import { livePositionLedger, livePositionColumns } from "../positions/ledger.js";
+import { listMyLivePendingOrders, type LivePendingOrderView } from "../live/livePendingOrders.js";
 import { readOpenPositions, RISK_COUNT_BASIS } from "../positions/openPositions.js";
 import { db } from "@workspace/db";
 import {
@@ -132,6 +133,32 @@ const UNSENT_DRAFT_WINDOW_MS = 30 * 60_000;
 function isLiveQueueRow(status: string, createdAt: Date, now: Date): boolean {
   if (status.startsWith("SENT_TO_MT5") || status === "PLACED_DEMO") return true;
   return now.getTime() - createdAt.getTime() <= UNSENT_DRAFT_WINDOW_MS;
+}
+
+/**
+ * LIVE pending orders working at the broker, as pending exposure. A Buy/Sell
+ * Limit, Stop or Stop Limit the broker accepted is recorded LIVE_ACKNOWLEDGED
+ * (older rows LIVE_FILLED) with its order ticket. It is not a position, but it
+ * can fill at any moment, so like DEMO's PLACED_DEMO it counts as pending
+ * exposure past the unsent-draft window. Known limits: the list covers the last
+ * 30 days and 200 rows, and an order whose outcome is LIVE_UNKNOWN is not on it. The
+ * list (live/livePendingOrders.ts) leaves out orders that filled into a
+ * position (counted as positions), expired, or were cancelled. Rows already
+ * counted from the command queue are not counted twice.
+ */
+export function restingLivePendingInFlight(
+  working: ReadonlyArray<Pick<LivePendingOrderView, "commandId" | "symbol" | "side" | "volume" | "placedAt">>,
+  counted: ReadonlySet<string>,
+  now: Date,
+): RiskInFlight[] {
+  const out: RiskInFlight[] = [];
+  for (const o of working) {
+    const ref = `live_command:${o.commandId}`;
+    if (counted.has(ref) || !(o.volume > 0)) continue;
+    const at = o.placedAt ? new Date(o.placedAt) : now;
+    out.push({ ref, symbol: o.symbol, side: o.side, lots: o.volume, at: Number.isFinite(at.getTime()) ? at : now, kind: "pending" });
+  }
+  return out;
 }
 
 export interface RiskFacts {
@@ -544,6 +571,8 @@ async function loadBrokerFacts(intent: TradeIntent, opts: EnforceOptions, now: D
       if (!isLiveQueueRow(c.status, c.createdAt, now)) continue;
       inFlight.push({ ref: `live_command:${c.commandId}`, symbol: c.symbol, side: c.side, lots: c.requestedVolume, at: c.createdAt, kind: "pending" });
     }
+    inFlight.push(...restingLivePendingInFlight(
+      await listMyLivePendingOrders(userId, now.getTime()), new Set(inFlight.map((f) => f.ref)), now));
   } else {
     const cmds = await db.select().from(mt5DemoCommandsTable).where(and(
       eq(mt5DemoCommandsTable.userId, userId),
