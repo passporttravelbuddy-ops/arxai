@@ -155,7 +155,7 @@
     "test:snapshot-ownership": "node ../../scripts/validation/run-named-tests.mjs node --import tsx --test --test-force-exit src/lib/performanceCC/__qa__/snapshotOwnership.test.ts",
     "test:platform-controls-route": "node ../../scripts/validation/run-named-tests.mjs node --import tsx --test --test-force-exit src/routes/__qa__/platformControlsRoute.test.ts",
     "test:account-ownership-route": "node ../../scripts/validation/run-named-tests.mjs node --import tsx --test --test-force-exit src/routes/__qa__/accountOwnershipRoute.test.ts",
-    "test:risk-governor-rules": "node ../../scripts/validation/run-named-tests.mjs node --import tsx --test --test-force-exit src/lib/riskGovernor/__qa__/preTradeRules.test.ts src/lib/safety/__qa__/aiEntryHold.test.ts",
+    "test:risk-governor-rules": "node ../../scripts/validation/run-named-tests.mjs node --import tsx --test --test-force-exit src/lib/riskGovernor/__qa__/preTradeRules.test.ts src/lib/safety/__qa__/aiEntryHold.test.ts src/lib/riskGovernor/__qa__/liveRestingPendingExposure.test.ts",
     "test:risk-governor-broker-heartbeat": "node ../../scripts/validation/run-named-tests.mjs node --import tsx --test --test-force-exit src/lib/riskGovernor/__qa__/brokerHeartbeat.test.ts",
     "test:risk-governor-per-user-limits": "node ../../scripts/validation/run-named-tests.mjs node --import tsx --test --test-force-exit src/lib/riskGovernor/__qa__/perUserLimits.test.ts",
     "test:risk-governor-discipline": "node ../../scripts/validation/run-named-tests.mjs node --import tsx --test --test-force-exit src/lib/riskGovernor/__qa__/tradingDiscipline.test.ts",

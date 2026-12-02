@@ -10,8 +10,10 @@
 // What "working" means here, and why each exclusion is honest:
 //   • status LIVE_FILLED / LIVE_ACKNOWLEDGED / LIVE_PARTIALLY_FILLED with a broker
 //     ticket — the EA answered the PLACE_PENDING with the order ticket
-//     (mapBridgedLiveOutcome maps a ticketed PLACED to LIVE_FILLED; for a
-//     pending order that means "placed at the broker", not "a position opened").
+//     (mapBridgedLiveOutcome maps a ticketed PLACED pending order to
+//     LIVE_ACKNOWLEDGED; older rows say LIVE_FILLED. Either means "placed at
+//     the broker", not "a position opened"). The Risk Governor counts these
+//     as pending exposure (riskGovernor/enforce.ts restingLivePendingInFlight).
 //   • NOT when a live position carries the same ticket — MT5 gives the position
 //     opened by a pending order the order's ticket, so the order has filled.
 //   • NOT after its own expiration time.
