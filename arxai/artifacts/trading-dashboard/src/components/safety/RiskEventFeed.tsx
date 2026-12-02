@@ -22,6 +22,7 @@ export function RiskEventFeed({ limit = 20, className }: { limit?: number; class
     <Card className={cn("border-slate-700/50 bg-slate-900/40", className)}>
       <CardHeader className="pb-2"><CardTitle className="text-sm">Risk Events</CardTitle></CardHeader>
       <CardContent>
+        {data?.scopeNote && <p className="mb-2 text-[10px] text-slate-500" data-testid="risk-events-scope-note">{data.scopeNote}</p>}
         {isLoading && <div className="text-xs text-slate-400">Loading…</div>}
         {!isLoading && events.length === 0 && <div className="text-xs text-slate-500">No risk events yet.</div>}
         <ul className="space-y-2">

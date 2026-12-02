@@ -34,6 +34,7 @@ import { checkRealizedPnlDownstreamGuard } from "./check-realized-pnl-downstream
 import { checkEaInputsTelemetry } from "./check-ea-inputs-telemetry.js";
 import { checkProductRoleEnforcement } from "./check-product-role-enforcement.js";
 import { checkUnscopedWriteRoutes } from "./check-unscoped-write-routes.js";
+import { checkUnscopedReadRoutes } from "./check-unscoped-read-routes.js";
 import { checkInvestorNoGuaranteedReturn } from "./check-investor-no-guaranteed-return.js";
 import { checkInvestorPerformanceMetrics } from "./check-investor-performance-metrics.js";
 import { checkInvestorEquitySeries } from "./check-investor-equity-series.js";
@@ -133,6 +134,7 @@ const checks: Array<() => CheckResult> = [
   checkEaInputsTelemetry,
   checkProductRoleEnforcement,
   checkUnscopedWriteRoutes,
+  checkUnscopedReadRoutes,
   checkInvestorNoGuaranteedReturn,
   checkInvestorPerformanceMetrics,
   checkInvestorEquitySeries,
