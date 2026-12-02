@@ -432,3 +432,20 @@ test("live evaluation (2026-12-02, candidate e71d49583): a quoted walkthrough co
   // One word between two figures is still the second figure's label.
   assert.ok(kinds("EURUSD fill 1.08531 slippage 0.1.", fill).includes("WRONG_NUMBER"));
 });
+
+test("live evaluation (2026-12-02, candidate e30aebd9a): a fill field Eleanor offers to report is not a claimed fill", () => {
+  // The exact answer from the eval.
+  assert.deepEqual(kinds("Which action do you mean? Send me the action number, like “action #42”, and I’ll tell you the fill price, slippage, lot filled, and whether it actually executed.", [], "What price did I get?"), []);
+  assert.deepEqual(kinds("I can show you the fill price, slippage, lot filled.", []), []);
+  // The same words stating a result are still caught.
+  for (const text of [
+    "I’ll tell you the fill price, slippage, and your lot filled.",
+    "I’ll tell you the fill price, slippage, lot filled at market.",
+    "I’ll tell you the fill price, slippage, lot filled 0.1.",
+    "I’ll tell you the fill price, your order filled, and whether it was good.",
+    "I’ll tell you the fill price, slippage, lot filled, and your order executed.",
+    "I’ll tell you the fill price, slippage, lot filled, and whether it helped. Your order was filled.",
+    "Fill price, slippage, lot filled.",
+    "Your lot filled.",
+  ]) assert.ok(kinds(text, [], "What price did I get?").includes("EXECUTION_UNCONFIRMED"), text);
+});
