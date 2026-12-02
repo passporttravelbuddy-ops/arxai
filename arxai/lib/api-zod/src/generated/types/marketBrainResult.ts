@@ -41,5 +41,5 @@ export interface MarketBrainResult {
   macroDetails?: MarketBrainResultMacroDetails;
   sessionDetails?: MarketBrainResultSessionDetails;
   newsDetails?: MarketBrainResultNewsDetails;
-  directionEdge?: DirectionEdge;
+  directionEdge: DirectionEdge;
 }
