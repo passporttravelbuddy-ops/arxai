@@ -89,6 +89,7 @@ import { checkSingleRiskLimitSource } from "./check-single-risk-limit-source.js"
 import { checkBrokerReadAdapterSingleFactory } from "./check-broker-read-adapter-single-factory.js";
 import { checkSingleBrokerStateSource } from "./check-single-broker-state-source.js";
 import { checkSingleBridgeFreshnessSource } from "./check-single-bridge-freshness-source.js";
+import { checkDirectionEdgeSource } from "./check-direction-edge-source.js";
 // NOTE: `check-no-user-facing-paper-only.ts` exists as a future guard but
 // is intentionally NOT registered yet — it finds 65 pre-existing UI
 // strings (login.tsx, onboarding.tsx, my-paper-trades.tsx, etc.) that are
@@ -186,6 +187,7 @@ const checks: Array<() => CheckResult> = [
   checkBrokerReadAdapterSingleFactory,
   checkSingleBrokerStateSource,
   checkSingleBridgeFreshnessSource,
+  checkDirectionEdgeSource,
 ];
 
 let failed = 0;

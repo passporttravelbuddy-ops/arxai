@@ -21083,7 +21083,7 @@ components:
 
     MarketBrainResult:
       type: object
-      required: [symbol, category, direction, confidence, entry, stopLoss, takeProfit, riskReward, strategy, marketCondition, technicalBias, macroBias, session, newsRisk, riskApproved, blockedReason, reasons, timestamp, scoring]
+      required: [symbol, category, direction, directionEdge, confidence, entry, stopLoss, takeProfit, riskReward, strategy, marketCondition, technicalBias, macroBias, session, newsRisk, riskApproved, blockedReason, reasons, timestamp, scoring]
       properties:
         symbol: { type: string }
         category: { type: string }
