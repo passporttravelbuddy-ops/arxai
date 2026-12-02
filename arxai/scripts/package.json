@@ -26,6 +26,7 @@
     "test:stable-stringify-parity": "tsx ./src/stableStringifyParityTest.ts",
     "test:risk-correlation": "tsx ./src/riskCorrelationTest.ts",
     "test:vault-mutations": "tsx ./src/ci/check-vault-mutations.test.ts",
+    "test:route-scope-guards": "node --import tsx --test --test-force-exit ./src/ci/check-unscoped-route-scope.test.ts",
     "test:worktree-integrity": "tsx ./src/ci/check-worktree-integrity.test.ts",
     "test:capital-constitution": "tsx ./src/ci/check-capital-constitution.test.ts",
     "test:execution-state-mapping": "tsx ./src/executionStateMappingTest.ts",
