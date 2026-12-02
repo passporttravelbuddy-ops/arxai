@@ -446,14 +446,24 @@ export function checkSegment(seg: Segment, idx: EvidenceIndex): { claims: Claim[
     const requestedPreview = !!symbol && namedSymbols(idx.userText, idx).includes(symbol)
       && /(?:^\s*(?:[-*•]|\d{1,2}[.)])\s+|\bI\s+(?:can|could)\b)/i.test(raw)
       && /\bpreview\s+(?:the\s+)?(?:setup|risk|trade|order)(?:\s*\/\s*(?:setup|risk|trade|order))?\s+(?:on|for)\s+(?:\*\*|`)?[A-Z][A-Z0-9_/-]*\s*$/i.test(clause.before);
+    // An offered walkthrough of the user's own order ("- walk you through what
+    // would happen with a 0.1 EURUSD buy in the trade ticket") repeats the
+    // request: an offer line, a size right before an instrument the user named,
+    // and the user's own side. Only user evidence can ground the size.
+    const offeredOrder = /^\s*(?:\*\*|`)?([A-Z][A-Z0-9_/-]*)(?:\*\*|`)?\s+(buy|sell)\b/i.exec(clause.after);
+    const requestedWalkthrough = !!symbol && !!offeredOrder && namedSymbols(idx.userText, idx).includes(symbol)
+      && namedSymbols(offeredOrder[1], idx).includes(symbol)
+      && new RegExp(`\\b${offeredOrder[2]}\\b`, "i").test(idx.userText)
+      && /(?:^\s*(?:[-*•]|\d{1,2}[.)])\s+|\bI\s+(?:can|could)\b)/i.test(raw)
+      && /\b(?:walk (?:you )?through|explain|show (?:you )?|preview|simulate)\b[^.!?]*\b(?:with|for|of)\s+(?:a|an|the|your)\s*$/i.test(clause.before);
     const requestedIdLookup = Number.isInteger(value) && value >= 100
       && /\b(?:look up|check|search for)\s+(?:the\s+)?(?:action|order|ticket)\s*(?:\*\*)?\s*$/i.test(clause.before);
     const userEcho = /you (?:asked|said|provided|requested|mentioned)|your (?:requested|specified)|^\s*(?:Risking|If you risk)\b/i.test(raw)
-      || requestedRiskCheck || conditionalUserId || requestedCommand || requestedPreview || requestedIdLookup;
+      || requestedRiskCheck || conditionalUserId || requestedCommand || requestedPreview || requestedWalkthrough || requestedIdLookup;
     // A global book count before a colon/list is not the following market's
     // price. Allow only explicit trade/position count fields in this grammar;
     // an already named instrument still requires scoped evidence.
-    const globalBookCount = prefixSymbols.length === 0 && /^\s+(?:verified\s+)?(?:live\s+)?(?:open\s+)?(?:trades?|positions?)\s*(?::|[.!]|$)/i.test(clause.after)
+    const globalBookCount = prefixSymbols.length === 0 && /^\s+(?:(?:verified|live|open)\s+){0,3}(?:trades?|positions?)\s*(?::|[.!]|$)/i.test(clause.after)
       && /\b(?:I can see|you have|there (?:is|are))\s*$/i.test(clause.before);
     const bookCountField = (e: EvidenceNumber) => /get(?:MyLiveOpenTrades|OpenPositions)/.test(e.tool)
       && (e.key === "count" || e.keyTokens.includes("count")) && !(e.entities?.length);
