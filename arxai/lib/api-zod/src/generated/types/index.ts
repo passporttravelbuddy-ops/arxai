@@ -1340,6 +1340,8 @@ export * from "./newsIntelligencePackDataSourcesCalendar";
 export * from "./newsIntelligencePackDataSourcesHeadlines";
 export * from "./newsIntelligencePackDataSourcesSocial";
 export * from "./newsIntelligencePackRecentHeadlinesItem";
+export * from "./newsIntelligencePackRecentHeadlinesItemTimeBasis";
+export * from "./newsIntelligencePackRecentHeadlinesItemVerification";
 export * from "./newsIntelligencePackRecommendation";
 export * from "./newsIntelligencePackRiskLevel";
 export * from "./newsIntelligencePackScheduledEventRisk";
