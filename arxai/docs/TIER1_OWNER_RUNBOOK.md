@@ -420,6 +420,34 @@ DATABASE_URL=<environment the demo bridge reports to> \
 - Never generate real-money trades for validation (D8). The LIVE micro-lot
   cycle is a separate owner-run script and not part of this suite.
 
+### 5.1 Broker-side stop-loss close (roadmap B4) [OWNER]
+
+The seven scenarios close positions through ARX commands. A stop loss that the
+broker executes is a different path: ARX only learns of it when the position
+disappears from the EA's sweeps. Prove that path on DEMO:
+
+1. Prerequisites:
+   - The server environment the demo bridge reports to has
+     `BROKER_ABSENCE_AUTO_RECONCILE_ENABLED=true`. It is off by default, and
+     with it off a broker-side close is never stamped in ARX (dry-run only).
+   - The EA sends bridge-v2 `DEAL_HISTORY` (the v2 kernel EA does). Without
+     it, ARX has no broker figure for the realised P&L.
+2. Open a 0.02-lot DEMO position through ARX with its stop a few points from
+   the market, and note the broker ticket. Let the broker hit the stop.
+3. Wait at least 2 minutes and 3 complete EA sweeps, then run (read-only):
+
+```bash
+DATABASE_URL=<environment the demo bridge reports to> \
+  pnpm --filter @workspace/api-server run verify:broker-sl-close -- \
+  --user-id <demo user id> --ticket <broker ticket> --json verify-sl-close.json
+```
+
+4. PASS needs: the position was found; it is closed with
+   `reconcileState = RECONCILED_BROKER_ABSENT`; and the realised P&L is
+   measured from the broker's deal receipts. Contradictory receipts fail, and
+   so does no receipt (never read as 0). The `exit_vs_stop` line reports the
+   exit price against the stop; keep it as slippage evidence for C3.
+
 ---
 
 ## 6. P0 inspection before any future position-table work
