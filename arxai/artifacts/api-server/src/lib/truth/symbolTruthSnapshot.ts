@@ -242,6 +242,9 @@ export interface TruthSnapshotDeps {
   computeTimingFn: typeof computeTimingRead;
   /** The reader's own active bridge connection id, or null (read-only lookup). */
   getUserBridgeFn: (userId: number) => Promise<number | null>;
+  /** Wall clock for freshness, expiry and build-age checks. Injected so tests
+   * can pin it to their fixture's clock instead of racing real time. */
+  nowFn: () => number;
 }
 
 const REAL_DEPS: TruthSnapshotDeps = {
@@ -251,6 +254,7 @@ const REAL_DEPS: TruthSnapshotDeps = {
   evaluateScalpFn: evaluateScalpForSymbol,
   computeTimingFn: computeTimingRead,
   getUserBridgeFn: async (userId) => (await getUserActiveConnection(userId))?.id ?? null,
+  nowFn: () => Date.now(),
 };
 
 const CANDLE_LIMIT = 200;
@@ -612,14 +616,15 @@ export async function buildSymbolTruthSnapshot(
   // ── data block (single source of freshness + price) ────────────────────────
   const feedStatus = chart?.feedStatus ?? null;
   const candles = chart?.candles ?? [];
+  const now = deps.nowFn();
   const data: TruthData = {
     state: deriveDataState(feedStatus),
     source: feedStatus?.source ?? chart?.source ?? null,
     sourceLabel: sourceLabelFor(feedStatus?.source ?? chart?.source ?? null),
-    ...truthPriceObservation(candles, feedStatus, Date.now()),
+    ...truthPriceObservation(candles, feedStatus, now),
     // Not feedStatus.lastCandleTime: that is the newest PROVIDER bar's
     // closeTime, which for a forming bar is a scheduled future instant.
-    lastCandleAt: lastClosedCandleAt(candles, Date.now()),
+    lastCandleAt: lastClosedCandleAt(candles, now),
     lastTickAt: feedStatus?.lastTickTime ?? null,
     lastTickBasis: feedStatus?.lastTickTime != null ? (feedStatus.lastTickTimeBasis ?? "server_receive") : null,
     feedScope: feedStatus?.feedScope ?? null,
@@ -630,7 +635,6 @@ export async function buildSymbolTruthSnapshot(
   // A current chart cannot refresh another engine's older/different input.
   // The opaque source identity includes observed bridge/account/environment,
   // while userId separately binds account-dependent evaluation to this reader.
-  const now = Date.now();
   const chartEvidence = chart?.marketEvidence;
   const expected: TruthReadEvidence | null = chartEvidence?.symbol === symbol && chartEvidence.timeframe === timeframe && chartEvidence.source === data.source
     ? chartEvidence : null;
