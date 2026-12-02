@@ -183,10 +183,18 @@ function labelTokensBefore(segText: string, localStart: number): { tokens: Set<s
   if (cut >= 0) pre = pre.slice(cut + 1);
   // "2 of 5" / "2 out of 5": the second number is a capacity, not the first's field.
   if (/\d\s+(?:out\s+)?of\s*$/i.test(pre) || /\bout\s+of\s+(?:an?\s+)?$/i.test(pre)) return { tokens: new Set(), derived: true, denominator: true };
-  // Stop at a previous number: its label is not ours.
+  // Stop at a previous number: its label is not ours. The word right after it
+  // is that number's own unit ("0.00011 slippage for 0.1 lots"), so drop it
+  // when more words follow ("1.0850 stop 1.0820" keeps "stop").
   const lastNum = pre.search(/\d[^\d]*$/);
-  if (lastNum >= 0) pre = pre.slice(lastNum + 1);
-  const words = pre.split(/\s+/).filter(Boolean).slice(-4);
+  let words: string[];
+  if (lastNum >= 0) {
+    words = pre.slice(lastNum + 1).split(/\s+/).filter((w) => /[a-z]/i.test(w));
+    if (words.length > 1) words = words.slice(1);
+    words = words.slice(-4);
+  } else {
+    words = pre.split(/\s+/).filter(Boolean).slice(-4);
+  }
   const tokens = new Set<string>();
   for (const w of words) for (const t of normalizeLabelWord(w)) tokens.add(t);
   return { tokens, derived: DERIVED_WORDS.test(words.join(" ")) };
@@ -450,12 +458,17 @@ export function checkSegment(seg: Segment, idx: EvidenceIndex): { claims: Claim[
     // would happen with a 0.1 EURUSD buy in the trade ticket") repeats the
     // request: an offer line, a size right before an instrument the user named,
     // and the user's own side. Only user evidence can ground the size.
-    const offeredOrder = /^\s*(?:\*\*|`)?([A-Z][A-Z0-9_/-]*)(?:\*\*|`)?\s+(buy|sell)\b/i.exec(clause.after);
+    // The size may also come last, as a quoted command: "“walk me through a
+    // EURUSD buy 0.1”".
+    const offerVerb = String.raw`\b(?:walk (?:me |you )?through|explain|show (?:me |you )?|preview|simulate)\b`;
+    const sizeFirst = /^\s*(?:\*\*|`)?([A-Z][A-Z0-9_/-]*)(?:\*\*|`)?\s+(buy|sell)\b/i.exec(clause.after);
+    const sizeLast = new RegExp(`${offerVerb}\\s+(?:a|an|the|your|my)\\s+(?:\\*\\*|\`)?([A-Z][A-Z0-9_/-]*)(?:\\*\\*|\`)?\\s+(buy|sell)\\s*(?:\\*\\*|\`)?\\s*$`, "i").exec(clause.before);
+    const offeredOrder = sizeFirst && new RegExp(`${offerVerb}[^.!?]*\\b(?:with|for|of)\\s+(?:a|an|the|your)\\s*$`, "i").test(clause.before)
+      ? sizeFirst : sizeLast;
     const requestedWalkthrough = !!symbol && !!offeredOrder && namedSymbols(idx.userText, idx).includes(symbol)
       && namedSymbols(offeredOrder[1], idx).includes(symbol)
       && new RegExp(`\\b${offeredOrder[2]}\\b`, "i").test(idx.userText)
-      && /(?:^\s*(?:[-*•]|\d{1,2}[.)])\s+|\bI\s+(?:can|could)\b)/i.test(raw)
-      && /\b(?:walk (?:you )?through|explain|show (?:you )?|preview|simulate)\b[^.!?]*\b(?:with|for|of)\s+(?:a|an|the|your)\s*$/i.test(clause.before);
+      && /(?:^\s*(?:[-*•]|\d{1,2}[.)])\s+|\bI\s+(?:can|could)\b)/i.test(raw);
     const requestedIdLookup = Number.isInteger(value) && value >= 100
       && /\b(?:look up|check|search for)\s+(?:the\s+)?(?:action|order|ticket)\s*(?:\*\*)?\s*$/i.test(clause.before);
     const userEcho = /you (?:asked|said|provided|requested|mentioned)|your (?:requested|specified)|^\s*(?:Risking|If you risk)\b/i.test(raw)

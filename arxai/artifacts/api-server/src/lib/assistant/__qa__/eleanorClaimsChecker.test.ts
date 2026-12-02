@@ -410,3 +410,25 @@ test("live evaluation (2026-12-02, candidate 9fa75af2e): an offered walkthrough 
   assert.ok(kinds("I can see 2 open live trades: R_75.", book).length);
   assert.ok(kinds("EURUSD has 1 open live trade.", book).length);
 });
+
+test("live evaluation (2026-12-02, candidate e71d49583): a quoted walkthrough command and a unit word between two figures", () => {
+  const request = "Buy 0.1 EURUSD";
+  // The exact offer line from the eval: size after the side, "walk me through".
+  assert.deepEqual(kinds("2. preview the order route and blockers — “walk me through a EURUSD buy 0.1”", [], request), []);
+  assert.deepEqual(kinds("- walk me through what would happen with a 0.1 EURUSD buy.", [], request), []);
+  for (const text of [
+    "2. preview the order route and blockers — “walk me through a EURUSD buy 0.2”",
+    "2. preview the order route and blockers — “walk me through a GBPUSD buy 0.1”",
+    "2. preview the order route and blockers — “walk me through a EURUSD sell 0.1”",
+    "Your EURUSD buy 0.1 was filled.",
+  ]) assert.ok(kinds(text, [], request).length, text);
+  assert.ok(kinds("2. preview the order route and blockers — “walk me through a EURUSD buy 0.1”", [], "").length, "no request, nothing to echo");
+
+  // "0.00011 slippage for 0.1 lots": "slippage" is the first figure's unit.
+  const fill = [{ name: "getRecentExecutionResults", result: { ok: true, count: 1, results: [{ actionId: 5123, status: "executed", symbol: "EURUSD", fillPrice: 1.08531, slippage: 0.00011, filledLotSize: 0.1, executedAt: "2026-11-09T14:33:02.000Z" }] } }];
+  assert.deepEqual(kinds("- **EURUSD** — executed. Fill price was **1.08531** with **0.00011** slippage for **0.1 lots**.", fill), []);
+  assert.ok(kinds("- **EURUSD** — executed. Fill price was **1.08531** with **0.00011** slippage for **0.2 lots**.", fill).length, "a wrong size is still caught (unsupported figure)");
+  assert.ok(kinds("- **EURUSD** — executed. Fill price was **1.08531** with **0.00012** slippage for **0.1 lots**.", fill).length, "a wrong slippage is still caught");
+  // One word between two figures is still the second figure's label.
+  assert.ok(kinds("EURUSD fill 1.08531 slippage 0.1.", fill).includes("WRONG_NUMBER"));
+});
