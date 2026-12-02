@@ -15596,6 +15596,12 @@ export const GetRiskEventsResponse = zod.object({
       createdAt: zod.string().nullish(),
     }),
   ),
+  scope: zod
+    .enum(["all_users", "own_and_platform"])
+    .describe(
+      "all_users for operators; otherwise the caller's own locks plus platform safety events.",
+    ),
+  scopeNote: zod.string(),
 });
 
 /**
