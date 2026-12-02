@@ -1,5 +1,5 @@
 // A LIVE pending order working at the broker is pending exposure for the
-// Risk Governor for as long as it works (2026-12-02 architecture re-review).
+// Risk Governor past the 30-minute draft window (2026-12-02 partial review).
 //
 // Before: the LIVE in-flight loader counted a PLACE_LIVE_PENDING_ORDER only
 // while its row was non-terminal AND (SENT_TO_MT5_* or under 30 minutes old).
@@ -74,6 +74,16 @@ test("the open-trade limit (rule 13) sees the resting order; without it the same
   assert.equal(evaluatePreTradeRisk(intent(), ctx([])).decision, "ALLOW", "the old loader's view of the same book");
   // Closing stays open.
   assert.equal(evaluatePreTradeRisk(intent({ action: "CLOSE" }), ctx(restingLivePendingInFlight(working, new Set(), NOW))).decision, "ALLOW");
+});
+
+test("the resting order never blocks its own modify or cancel; an opposite new order conflicts", () => {
+  const inFlight = restingLivePendingInFlight(selectWorkingPendingOrders([row()], new Set(), NOW.getTime()), new Set(), NOW);
+  const own = { symbol: "EURUSD", lots: 0.2, intentRef: "live_command:control-1" } as const;
+  const modify = evaluatePreTradeRisk(intent({ ...own, action: "MODIFY", entryPrice: 1.096, stopLoss: 1.092, takeProfit: 1.12, position: { entryPrice: 1.095, stopLoss: 1.09 } }), ctx(inFlight));
+  assert.equal(modify.decision, "ALLOW", modify.primaryReason ?? "");
+  assert.equal(evaluatePreTradeRisk(intent({ ...own, action: "CLOSE" }), ctx(inFlight)).decision, "ALLOW");
+  const opposite = evaluatePreTradeRisk(intent({ symbol: "EURUSD", side: "SELL", stopLoss: 1.105, takeProfit: 1.09 }), ctx(inFlight));
+  assert.ok(opposite.blockedBy.includes("duplicate_or_conflicting"));
 });
 
 test("filled, expired, cancelled and unticketed orders are not counted", () => {

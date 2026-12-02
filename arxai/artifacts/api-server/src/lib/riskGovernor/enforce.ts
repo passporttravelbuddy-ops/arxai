@@ -140,7 +140,8 @@ function isLiveQueueRow(status: string, createdAt: Date, now: Date): boolean {
  * Limit, Stop or Stop Limit the broker accepted is recorded LIVE_ACKNOWLEDGED
  * (older rows LIVE_FILLED) with its order ticket. It is not a position, but it
  * can fill at any moment, so like DEMO's PLACED_DEMO it counts as pending
- * exposure for as long as it works, not only for the unsent-draft window. The
+ * exposure past the unsent-draft window. Known limits: the list covers the last
+ * 30 days and 200 rows, and an order whose outcome is LIVE_UNKNOWN is not on it. The
  * list (live/livePendingOrders.ts) leaves out orders that filled into a
  * position (counted as positions), expired, or were cancelled. Rows already
  * counted from the command queue are not counted twice.
