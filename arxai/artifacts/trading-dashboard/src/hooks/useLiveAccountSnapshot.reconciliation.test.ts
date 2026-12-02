@@ -79,10 +79,13 @@ describe("useLiveAccountSnapshot reconciliation marker on the poll fallback", ()
 describe("useLiveAccountSnapshot carried position rows on the poll fallback", () => {
   it("rows frozen from the last stream snapshot lose their live label", async () => {
     const { result } = renderHook(() => useLiveAccountSnapshot());
+    // Stamp the row from the snapshot clock, not a second Date.now(): a row
+    // stamped 1ms after the snapshot has a negative age, which the aging hook
+    // (correctly) reads as "unavailable" — a CI-only flake when the clock ticks.
     const ev = streamSnapshot(FLAGGED);
     ev.snapshot.positions = [{
       positionId: "p1", symbol: "EURUSD", direction: "buy", volume: 0.1, entryPrice: 1.08, currentPrice: 1.081,
-      unrealizedPL: 10, plSource: "broker", plIsEstimate: false, lastUpdateAtMs: Date.now(), freshness: "live",
+      unrealizedPL: 10, plSource: "broker", plIsEstimate: false, lastUpdateAtMs: ev.snapshot.lastComputedAtMs, freshness: "live",
     }];
     act(() => { MockEventSource.instances[0]!.emit(ev); });
     expect(result.current.snapshot?.positions[0]?.freshness).toBe("live");
