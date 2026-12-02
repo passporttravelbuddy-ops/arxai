@@ -18925,7 +18925,7 @@ components:
 
     Strategy:
       type: object
-      required: [id, name, description, enabled, winRate, totalSignals]
+      required: [id, name, description, enabled, winRate, totalSignals, edgeDetected, measurementSource]
       properties:
         id:
           type: integer
@@ -18935,10 +18935,23 @@ components:
           type: string
         enabled:
           type: boolean
+          description: Stored setting. The scanner and Eleanor do not read it (they evaluate every family); Bot Control lists only enabled strategies.
         winRate:
           type: number
+          nullable: true
+          description: Measured hit rate (%) of this family's graded calls, pooled over markets and timeframes; null when not measured.
         totalSignals:
           type: integer
+          nullable: true
+          description: Number of graded calls behind winRate; null when there is no fit.
+        edgeDetected:
+          type: boolean
+          nullable: true
+          description: Whether the calibration fit found a measured edge; null when not measured.
+        measurementSource:
+          type: string
+          nullable: true
+          description: Where the graded calls came from (for example historical_replay); null when not measured.
         parameters:
           type: object
           additionalProperties: true

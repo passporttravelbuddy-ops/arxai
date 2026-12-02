@@ -15,6 +15,8 @@ import { selectBrokerKind, userHasActiveBridgeToken } from "../lib/broker/secret
 import { getBrokerProvider } from "../lib/broker/registry.js";
 import { getOrCreateUserRiskSettings } from "../lib/risk/userRiskSettings.js";
 import { requireUser } from "../lib/auth/middleware.js";
+import { readRoleFromRequest } from "../lib/security/middleware.js";
+import { operatorRoleFromSession } from "../lib/security/adminRoleGate.js";
 
 // Build TT — FULL TESTER ACCESS overlay.
 // canExecuteRealBrokerOrder STAYS FALSE until placement layer + MT5 are wired.
@@ -269,14 +271,24 @@ router.post("/risk-locks", requireUser, async (req, res) => {
   }
 });
 
-router.post("/risk-locks/:id/release", async (req, res) => {
+// A trader releases only their own lock. Another user's lock reads as not
+// found. A lock with no owner applies to every user, so only an admin may
+// release it. (This route used to release any lock by id for any signed-in
+// user: roadmap 2026-12-02, B1.)
+router.post("/risk-locks/:id/release", requireUser, async (req, res) => {
   try {
     const id = Number(req.params["id"]);
     if (!Number.isFinite(id)) return res.status(400).json({ error: "Invalid id" });
     const body = ReleaseRiskLockBody.parse(req.body);
+    const actor = req.authUser!;
 
     const [existing] = await db.select().from(riskLocksTable).where(eq(riskLocksTable.id, id)).limit(1);
-    if (!existing) return res.status(404).json({ error: "Lock not found" });
+    if (!existing || (existing.userId != null && existing.userId !== actor.id)) {
+      return res.status(404).json({ error: "Lock not found" });
+    }
+    if (existing.userId == null && !operatorRoleFromSession(readRoleFromRequest(req))) {
+      return res.status(403).json({ error: "This lock applies to every user; only an admin can release it.", requiredRole: "ADMIN" });
+    }
     if (!existing.isActive) return res.status(409).json({ error: "Lock is not active" });
     if (!existing.overrideAllowed) {
       return res.status(409).json({ error: "Lock cannot be released — override not allowed by policy." });
@@ -294,7 +306,7 @@ router.post("/risk-locks/:id/release", async (req, res) => {
       source: "USER",
       truthDomain: "SAFETY",
       summary: `Risk lock released: ${existing.lockType} — ${body.acknowledgement}`,
-      payload: { lockId: id, lockType: existing.lockType, acknowledgement: body.acknowledgement },
+      payload: { lockId: id, lockType: existing.lockType, acknowledgement: body.acknowledgement, releasedByUserId: actor.id },
       reasons: [body.acknowledgement],
       blockers: [],
       generatedAtIso: releasedAt.toISOString(),
