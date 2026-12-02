@@ -1,6 +1,6 @@
 import { Router } from "express";
 import { db, riskLocksTable, tradesTable, vaultEventsTable } from "@workspace/db";
-import { and, desc, eq, gte, isNull, or } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, isNull, or } from "drizzle-orm";
 import {
   CreateRiskLockBody,
   ReleaseRiskLockBody,
@@ -15,6 +15,8 @@ import { selectBrokerKind, userHasActiveBridgeToken } from "../lib/broker/secret
 import { getBrokerProvider } from "../lib/broker/registry.js";
 import { getOrCreateUserRiskSettings } from "../lib/risk/userRiskSettings.js";
 import { requireUser } from "../lib/auth/middleware.js";
+import { readRoleFromRequest } from "../lib/security/middleware.js";
+import { operatorRoleFromSession } from "../lib/security/adminRoleGate.js";
 
 // Build TT — FULL TESTER ACCESS overlay.
 // canExecuteRealBrokerOrder STAYS FALSE until placement layer + MT5 are wired.
@@ -269,14 +271,24 @@ router.post("/risk-locks", requireUser, async (req, res) => {
   }
 });
 
-router.post("/risk-locks/:id/release", async (req, res) => {
+// A trader releases only their own lock. Another user's lock reads as not
+// found. A lock with no owner applies to every user, so only an admin may
+// release it. (This route used to release any lock by id for any signed-in
+// user: roadmap 2026-12-02, B1.)
+router.post("/risk-locks/:id/release", requireUser, async (req, res) => {
   try {
     const id = Number(req.params["id"]);
     if (!Number.isFinite(id)) return res.status(400).json({ error: "Invalid id" });
     const body = ReleaseRiskLockBody.parse(req.body);
+    const actor = req.authUser!;
 
     const [existing] = await db.select().from(riskLocksTable).where(eq(riskLocksTable.id, id)).limit(1);
-    if (!existing) return res.status(404).json({ error: "Lock not found" });
+    if (!existing || (existing.userId != null && existing.userId !== actor.id)) {
+      return res.status(404).json({ error: "Lock not found" });
+    }
+    if (existing.userId == null && !operatorRoleFromSession(readRoleFromRequest(req))) {
+      return res.status(403).json({ error: "This lock applies to every user; only an admin can release it.", requiredRole: "ADMIN" });
+    }
     if (!existing.isActive) return res.status(409).json({ error: "Lock is not active" });
     if (!existing.overrideAllowed) {
       return res.status(409).json({ error: "Lock cannot be released — override not allowed by policy." });
@@ -294,7 +306,7 @@ router.post("/risk-locks/:id/release", async (req, res) => {
       source: "USER",
       truthDomain: "SAFETY",
       summary: `Risk lock released: ${existing.lockType} — ${body.acknowledgement}`,
-      payload: { lockId: id, lockType: existing.lockType, acknowledgement: body.acknowledgement },
+      payload: { lockId: id, lockType: existing.lockType, acknowledgement: body.acknowledgement, releasedByUserId: actor.id },
       reasons: [body.acknowledgement],
       blockers: [],
       generatedAtIso: releasedAt.toISOString(),
@@ -308,29 +320,57 @@ router.post("/risk-locks/:id/release", async (req, res) => {
   }
 });
 
-router.get("/risk-events", async (req, res) => {
+// Risk events are a filtered view of vault_events, which has no owner column.
+// The full vault is operator-only (/system/vault, PR #102): its payloads carry
+// other traders' ids, symbols and decisions. This route used to return the same
+// rows to any signed-in user (roadmap 2026-12-02). Now:
+//   - operators see every risk event (scope all_users);
+//   - a trader sees platform safety events (kill switch, mode change, state
+//     transition) and lock events for their own locks or platform-wide locks
+//     (no owner). Trade-gate decisions cannot be attributed to a user, so they
+//     stay operator-only.
+export const PLATFORM_RISK_KINDS = ["KILL_SWITCH", "MODE_CHANGE", "STATE_TRANSITION"] as const;
+export const LOCK_RISK_KINDS = ["RISK_LOCK_CREATED", "RISK_LOCK_RELEASED"] as const;
+export const OPERATOR_ONLY_RISK_KINDS = ["TRADE_GATE", "BLOCKED_TRADE", "REJECTED_TRADE"] as const;
+export const TRADER_RISK_EVENTS_NOTE =
+  "Your own risk locks and platform safety events. Trade-gate decisions for every user are visible to operators only.";
+export const OPERATOR_RISK_EVENTS_NOTE = "Every user's risk events, including trade-gate decisions.";
+
+router.get("/risk-events", requireUser, async (req, res) => {
   try {
     const limit = Math.min(200, Math.max(1, Number(req.query["limit"]) || 50));
     const severity = typeof req.query["severity"] === "string" ? req.query["severity"] : undefined;
-
-    // Risk-relevant vault event kinds
-    const RISK_KINDS = [
-      "RISK_LOCK_CREATED",
-      "RISK_LOCK_RELEASED",
-      "TRADE_GATE",
-      "BLOCKED_TRADE",
-      "REJECTED_TRADE",
-      "KILL_SWITCH",
-      "MODE_CHANGE",
-      "STATE_TRANSITION",
-    ];
+    const operator = operatorRoleFromSession(readRoleFromRequest(req));
+    const kinds: string[] = operator
+      ? [...LOCK_RISK_KINDS, ...OPERATOR_ONLY_RISK_KINDS, ...PLATFORM_RISK_KINDS]
+      : [...LOCK_RISK_KINDS, ...PLATFORM_RISK_KINDS];
 
     const rows = await db.select().from(vaultEventsTable)
+      .where(inArray(vaultEventsTable.kind, kinds))
       .orderBy(desc(vaultEventsTable.createdAt))
-      .limit(limit * 4); // overfetch then filter
+      .limit(limit * 4); // overfetch, then filter by owner and severity
+
+    const lockIdOf = (r: { payload: unknown }): number | null => {
+      const id = (r.payload as Record<string, unknown> | null)?.["lockId"];
+      return typeof id === "number" && Number.isInteger(id) ? id : null;
+    };
+    let visibleLocks: Set<number> | null = null;
+    if (!operator) {
+      const ids = [...new Set(rows.filter((r) => (LOCK_RISK_KINDS as readonly string[]).includes(r.kind)).map(lockIdOf).filter((n): n is number => n != null))];
+      const owners = ids.length
+        ? await db.select({ id: riskLocksTable.id, userId: riskLocksTable.userId }).from(riskLocksTable).where(inArray(riskLocksTable.id, ids))
+        : [];
+      const me = req.authUser!.id;
+      visibleLocks = new Set(owners.filter((o) => o.userId == null || o.userId === me).map((o) => o.id));
+    }
 
     const filtered = rows
-      .filter((r) => RISK_KINDS.includes(r.kind))
+      .filter((r) => kinds.includes(r.kind))
+      .filter((r) => {
+        if (visibleLocks == null || !(LOCK_RISK_KINDS as readonly string[]).includes(r.kind)) return true;
+        const id = lockIdOf(r);
+        return id != null && visibleLocks.has(id);
+      })
       .filter((r) => (severity ? r.severity === severity : true))
       .slice(0, limit)
       .map((r) => ({
@@ -348,7 +388,11 @@ router.get("/risk-events", async (req, res) => {
         createdAt: r.createdAt ? r.createdAt.toISOString() : null,
       }));
 
-    return res.json({ events: filtered });
+    return res.json({
+      events: filtered,
+      scope: operator ? "all_users" : "own_and_platform",
+      scopeNote: operator ? OPERATOR_RISK_EVENTS_NOTE : TRADER_RISK_EVENTS_NOTE,
+    });
   } catch (err) {
     req.log.error({ err: String(err) }, "GET /risk-events failed");
     return res.status(500).json({ error: "Failed to load risk events" });

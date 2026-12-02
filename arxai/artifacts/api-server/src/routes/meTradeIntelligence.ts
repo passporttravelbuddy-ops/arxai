@@ -474,6 +474,17 @@ router.patch("/me/trade-alert-preferences", async (req, res) => {
   }
 });
 
+/**
+ * What the watchlist scores are (roadmap 2026-12-02, A2). They are rules over
+ * the trade's own P&L, peak, stop and target distance and age. Nothing grades
+ * them against what price did next, so a "reversal risk 72" is not a measured
+ * chance of a reversal.
+ */
+export const SNIPER_SCORE_BASIS =
+  "These scores are rules over each trade's own P&L, peak, stop and target distance and age. " +
+  "ARX has no graded record that a high reversal, fakeout or urgency score is followed by that move. " +
+  "Use them as prompts to look at the trade, not as predictions.";
+
 // ─── UX3 ──────────────────────────────────────────────────────────────
 // GET /api/me/sniper-watchlist
 // Scans the caller's open trades, computes a fresh snapshot for each, and
@@ -595,6 +606,7 @@ router.get("/me/sniper-watchlist", async (req, res) => {
       evaluatedCount: keys.length - unresolvedCount,
       signalGaps,
       notScanned,
+      scoreBasis: SNIPER_SCORE_BASIS,
       lastUpdatedAt: new Date().toISOString(),
       dataFreshness: "fresh",
     });

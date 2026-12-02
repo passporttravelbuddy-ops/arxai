@@ -6,7 +6,12 @@ import {
   createReplayScenarioFromImport, buildDemoCandles, readImportedFallback,
 } from "../lib/dataImport/service.js";
 
+import { requireAdmin } from "../lib/security/middleware.js";
+
 const router = Router();
+// Operator tool (not in the trader navigation). Imports are one shared,
+// ownerless store, so listing, reading or adding to it is admin only.
+router.use("/data-import", requireAdmin);
 const TAG = "Build KK — Data Import. DATA_IMPORT_ONLY. Never places trades, never calls MT5, never enables canPlaceTrades, never recommends live trading.";
 
 function envelope(body: Record<string, unknown>) {

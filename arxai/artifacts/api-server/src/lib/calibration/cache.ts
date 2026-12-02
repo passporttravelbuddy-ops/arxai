@@ -46,6 +46,14 @@ export function clearCalibrationCache(): void {
   loadedAt = null;
 }
 
+/** One cached fit with its source and provenance (calibrationLookup exposes only fit + version). */
+export const cachedFitReader = {
+  get: (key: string): CachedFit | undefined => {
+    const entry = fits.get(key);
+    return entry ? structuredClone(entry) : undefined;
+  },
+};
+
 export function calibrationCacheEntries(): [string, CachedFit][] {
   return structuredClone([...fits.entries()]);
 }
@@ -126,6 +134,9 @@ export function strategyCalibrationKey(strategyName: string): string {
 }
 
 export const SCANNER_CALIBRATION_KEY = "scanner";
+/** Market Brain (brain/marketBrain.ts) calls. No fitter grades them yet, so
+ *  every read is unmeasured until one does. */
+export const MARKET_BRAIN_CALIBRATION_KEY = "market_brain";
 export const ELEANOR_CALIBRATION_KEY = "eleanor";
 export const AI_REVIEW_CALIBRATION_KEY = "ai_review";
 export function agentCalibrationKey(agentKey: string): string {

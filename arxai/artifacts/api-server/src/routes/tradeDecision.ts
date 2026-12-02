@@ -59,6 +59,7 @@ import { platformStop, stopSourceEngaged } from "../lib/safety/platformSwitches.
 import { loadLatestSlices } from "./edgeDiscovery.js";
 import { getMarketData, summarizeForAA, computeBlockers as computeMdBlockers } from "../lib/marketData/marketDataService.js";
 import type { MarketDataSnapshot, MarketDataBlocker } from "../lib/marketData/types.js";
+import { directionEdgeVerdict, type DirectionEdge } from "../lib/edge/directionEdge.js";
 
 const router = Router();
 
@@ -112,6 +113,13 @@ export interface TradeDecision {
   knownMistakeWarnings?: string[];
   learningSampleSize?: number;
   learningConfidence?: "LOW" | "MEDIUM" | "HIGH";
+  /**
+   * Whether a BUY or SELL here is a trade idea or a watch idea (roadmap A2):
+   * the chosen strategy's own graded record, the scanner's #163 rule. Display
+   * only: `action`, `shouldTrade` and the paper autopilot are unchanged, since
+   * paper trades are how the record gets measured.
+   */
+  directionEdge?: DirectionEdge;
   // Build DD — Market data summary (read-only, advisory).
   marketDataSummary?: {
     source: string;
@@ -544,6 +552,19 @@ export async function orchestrate(input: z.infer<typeof EvaluateBody>, userId: n
     invalidationReason = `Invalidate if price closes ${action === "BUY" ? "below" : "above"} ${chosenStrategySignal.stopLoss}, or if any active risk lock engages.`;
   }
 
+  // 11b) Direction edge (display only; never changes action or scores).
+  const directionEdge = directionEdgeVerdict({
+    side: action, symbol,
+    timeframe: input.candles ? "caller-supplied bars" : "M5",
+    calibration: chosenStrategySignal?.calibration,
+    entry: chosenStrategySignal?.entryPrice ?? Number.NaN,
+    stopLoss: chosenStrategySignal?.stopLoss ?? Number.NaN,
+    takeProfit: chosenStrategySignal?.takeProfit ?? Number.NaN,
+    engine: chosenStrategySignal ? `${chosenStrategySignal.strategy} strategy` : "Strategy",
+    simulated: syntheticData,
+  });
+  if (directionEdge.reason) entryReason = `${entryReason} ${directionEdge.reason}`;
+
   // 12) Trade window classification.
   let tradeWindow: TradeDecision["tradeWindow"];
   if (session === "Closed" || blockers.length > 0) {
@@ -588,6 +609,7 @@ export async function orchestrate(input: z.infer<typeof EvaluateBody>, userId: n
     knownMistakeWarnings:        learningView?.knownMistakeWarnings ?? [],
     learningSampleSize:          learningView?.totalSampleSize ?? 0,
     learningConfidence:          learningView?.learningConfidence ?? "LOW",
+    directionEdge,
     // Build DD — Market data summary (read-only, advisory).
     marketDataSummary:           mdSnapshot ? summarizeForAA(mdSnapshot, mdBlockers) : undefined,
   };

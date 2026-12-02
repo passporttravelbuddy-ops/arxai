@@ -42,6 +42,10 @@ const MIN_SAMPLE_FOR_LABEL    = 10;   // below this → INSUFFICIENT_DATA always
 const MIN_SAMPLE_FOR_STRONG   = 30;
 const STRONG_PF               = 1.6;
 const DEVELOPING_PF           = 1.2;
+// STRONG_EDGE also needs the average decisive trade to sit at least this many
+// standard errors above zero (one-sided, about 2.5% by chance on a normal
+// approximation). A profit factor of 1.6 over 30 trades alone is often luck.
+const MIN_T_FOR_STRONG        = 2;
 
 const GroupBy = z.enum(["symbol","strategy","emotion","direction"]);
 const GenerateBody = z.object({
@@ -92,11 +96,28 @@ interface Stats {
   expectancy: number; profitFactor: number;
   /** false when there is no losing trade, so profitFactor is the marker. */
   profitFactorMeasured: boolean;
+  /**
+   * Mean P&L of the decisive trades (wins and losses) divided by its standard
+   * error: how many standard errors the average trade sits above zero. null
+   * with fewer than two decisive trades. Infinity when every one is the same
+   * positive amount.
+   */
+  tStat: number | null;
+}
+
+function meanPnlT(b: Bucket): number | null {
+  const pnls = b.trades.map((t) => t.pnl).filter((p) => classify(p) !== "BE");
+  const n = pnls.length;
+  if (n < 2) return null;
+  const mean = pnls.reduce((a, c) => a + c, 0) / n;
+  const variance = pnls.reduce((a, c) => a + (c - mean) ** 2, 0) / (n - 1);
+  if (variance === 0) return mean > 0 ? Number.POSITIVE_INFINITY : mean < 0 ? Number.NEGATIVE_INFINITY : 0;
+  return mean / Math.sqrt(variance / n);
 }
 
 function computeStats(b: Bucket): Stats {
   const sample = b.wins + b.losses;       // ignore breakevens for win-rate base
-  if (sample === 0) return { sampleSize: 0, winRate: 0, averageRr: 0, expectancy: 0, profitFactor: 0, profitFactorMeasured: false };
+  if (sample === 0) return { sampleSize: 0, winRate: 0, averageRr: 0, expectancy: 0, profitFactor: 0, profitFactorMeasured: false, tStat: null };
   const winRate = b.wins / sample;
   const avgWin  = b.wins   ? b.grossWin / b.wins   : 0;
   const avgLoss = b.losses ? b.grossLoss / b.losses : 0;
@@ -105,7 +126,7 @@ function computeStats(b: Bucket): Stats {
                      : b.grossWin > 0  ? PF_NO_LOSSES_MARKER : 0;
   const averageRr = b.rrCount ? b.rrSum / b.rrCount : 0;
   return { sampleSize: sample, winRate, averageRr, expectancy, profitFactor,
-    profitFactorMeasured: b.grossLoss > 0 };
+    profitFactorMeasured: b.grossLoss > 0, tStat: meanPnlT(b) };
 }
 
 function classifyStatus(s: Stats):
@@ -117,7 +138,10 @@ function classifyStatus(s: Stats):
   // undefined, so the PF-based STRONG_EDGE test cannot be passed. Cap at
   // DEVELOPING_EDGE until a loss is on record.
   if (!s.profitFactorMeasured) return "DEVELOPING_EDGE";
-  if (s.sampleSize >= MIN_SAMPLE_FOR_STRONG && s.profitFactor >= STRONG_PF) return "STRONG_EDGE";
+  if (s.sampleSize >= MIN_SAMPLE_FOR_STRONG && s.profitFactor >= STRONG_PF) {
+    // Strong only when the average trade is also clear of luck.
+    return s.tStat != null && s.tStat >= MIN_T_FOR_STRONG ? "STRONG_EDGE" : "DEVELOPING_EDGE";
+  }
   if (s.profitFactor >= DEVELOPING_PF) return "DEVELOPING_EDGE";
   return "WEAK_EDGE";
 }
@@ -159,6 +183,12 @@ function warnings(b: Bucket, s: Stats): Warning[] {
   if (!s.profitFactorMeasured && s.sampleSize > 0)
     w.push({ warningType: "NO_LOSSES_RECORDED", severity: "INFO",
       message: `No losing trade is recorded in this slice (${s.sampleSize} trade(s)), so profit factor cannot be measured. Check that losing trades are journaled with their P&L.` });
+  if (s.profitFactorMeasured && s.sampleSize >= MIN_SAMPLE_FOR_STRONG && s.profitFactor >= STRONG_PF &&
+      s.expectancy > 0 && (s.tStat == null || s.tStat < MIN_T_FOR_STRONG))
+    w.push({ warningType: "NOT_CLEAR_OF_LUCK", severity: "WARN",
+      message: `Profit factor ${s.profitFactor.toFixed(2)} over ${s.sampleSize} trades, but the average trade is only ` +
+        `${s.tStat == null ? "an unmeasured number of" : s.tStat.toFixed(1)} standard errors above zero (STRONG_EDGE needs ${MIN_T_FOR_STRONG}). ` +
+        "A result this size can come from luck." });
   if (s.profitFactorMeasured && s.sampleSize >= MIN_SAMPLE_FOR_LABEL && s.sampleSize < MIN_SAMPLE_FOR_STRONG && s.profitFactor >= STRONG_PF)
     w.push({ warningType: "PROMISING_BUT_THIN", severity: "INFO",
       message: `Profit factor looks strong but sample size (${s.sampleSize}) is too small for STRONG_EDGE.` });
@@ -177,12 +207,26 @@ function summarize(name: string, status: string, s: Stats): string {
   } else if (status === "DEVELOPING_EDGE") {
     lines.push(`${name}: developing edge (${pf}, ${s.sampleSize} trades). Promising — keep the conditions consistent and re-evaluate in 20 more trades.`);
   } else {
-    lines.push(`${name}: a measurable historical edge (${pf}, win rate ${(s.winRate*100).toFixed(0)}%, ${s.sampleSize} trades). Past results do not guarantee future results.`);
+    const t = s.tStat == null ? "" : Number.isFinite(s.tStat) ? `, average trade ${s.tStat.toFixed(1)} standard errors above zero` : ", every decisive trade the same win";
+    lines.push(`${name}: a measurable historical edge (${pf}, win rate ${(s.winRate*100).toFixed(0)}%, ${s.sampleSize} trades${t}). Past results do not guarantee future results.`);
   }
   return lines.join(" ");
 }
 
 type ReportRow = typeof edgeDiscoveryReportsTable.$inferSelect;
+
+/** Sentence a STRONG_EDGE summary carries once the luck test ran (see summarize). */
+const LUCK_TESTED = /standard errors above zero|every decisive trade the same win/;
+export const UNTESTED_STRONG_NOTE =
+  "This report was made before ARX tested whether the result is clear of luck, so it is shown as a developing edge. Generate a new report to test it.";
+
+// A STRONG_EDGE row stored before the luck test (roadmap A2) cannot be
+// re-tested: rows keep no per-trade P&L. Present it as DEVELOPING_EDGE and
+// say why, so the mentor never plans a day around an untested "strongest edge".
+function presentUntestedStrong(r: ReportRow): ReportRow {
+  if (r.status !== "STRONG_EDGE" || LUCK_TESTED.test(r.aiSummary)) return r;
+  return { ...r, status: "DEVELOPING_EDGE", aiSummary: `${r.aiSummary} ${UNTESTED_STRONG_NOTE}` };
+}
 
 // Rows written before the marker fix carry PF 999 with a STRONG_EDGE status,
 // a saturated confidence and a "PF 999.00" summary. Re-derive status,
@@ -194,10 +238,10 @@ type ReportRow = typeof edgeDiscoveryReportsTable.$inferSelect;
 // Exported so every reader of edge reports (mentor, trade decision, analytics)
 // presents the same status and confidence as the edge board.
 export function presentReport(r: ReportRow): ReportRow {
-  if (r.profitFactor < PF_NO_LOSSES_MARKER) return r;
+  if (r.profitFactor < PF_NO_LOSSES_MARKER) return presentUntestedStrong(r);
   const s: Stats = {
     sampleSize: r.sampleSize, winRate: r.winRate, averageRr: r.averageRr,
-    expectancy: r.expectancy, profitFactor: r.profitFactor, profitFactorMeasured: false,
+    expectancy: r.expectancy, profitFactor: r.profitFactor, profitFactorMeasured: false, tStat: null,
   };
   const status = classifyStatus(s);
   const eqAt = r.edgeName.indexOf("=");

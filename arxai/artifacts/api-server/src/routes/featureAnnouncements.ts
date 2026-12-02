@@ -2,7 +2,8 @@
 // SAFETY: Acknowledgements are educational only. They never unlock live trading,
 // never modify canPlaceTrades, and never write to live tables.
 
-import { Router, type IRouter } from "express";
+import { Router, type IRouter, type Request } from "express";
+import { requireUser } from "../lib/auth/middleware.js";
 import { z } from "zod/v4";
 import {
   listAnnouncements,
@@ -27,11 +28,14 @@ function envelope(payload: Record<string, unknown>) {
   };
 }
 
-function userKeyFromReq(req: { header?: (n: string) => string | undefined }): string {
-  return req.header?.("x-user-key") || "default";
+// Acknowledgements belong to the signed-in user. The key used to come from a
+// client-chosen "x-user-key" header (default "default"), so every user shared
+// one row set and anyone could dismiss or reset announcements for everyone.
+function userKeyFromReq(req: Request): string {
+  return `user:${req.authUser!.id}`;
 }
 
-router.get("/feature-announcements", async (req, res) => {
+router.get("/feature-announcements", requireUser, async (req, res) => {
   try {
     const items = await listAnnouncements(userKeyFromReq(req));
     res.json(envelope({ announcements: items, count: items.length, unacknowledgedCount: items.filter(i => i.shouldShow).length }));
@@ -43,7 +47,7 @@ router.get("/feature-announcements", async (req, res) => {
 const KeyParam = z.object({ key: z.string().min(1) });
 const VersionBody = z.object({ version: z.string().min(1).default("1") }).partial();
 
-router.post("/feature-announcements/:key/acknowledge", async (req, res) => {
+router.post("/feature-announcements/:key/acknowledge", requireUser, async (req, res) => {
   const k = KeyParam.safeParse(req.params);
   const b = VersionBody.safeParse(req.body ?? {});
   if (!k.success) { res.status(400).json(envelope({ error: "INVALID_KEY" })); return; }
@@ -56,7 +60,7 @@ router.post("/feature-announcements/:key/acknowledge", async (req, res) => {
   }
 });
 
-router.post("/feature-announcements/:key/dismiss", async (req, res) => {
+router.post("/feature-announcements/:key/dismiss", requireUser, async (req, res) => {
   const k = KeyParam.safeParse(req.params);
   const b = VersionBody.safeParse(req.body ?? {});
   if (!k.success) { res.status(400).json(envelope({ error: "INVALID_KEY" })); return; }
@@ -70,7 +74,7 @@ router.post("/feature-announcements/:key/dismiss", async (req, res) => {
 });
 
 const RemindBody = z.object({ version: z.string().min(1).default("1"), hours: z.number().min(1).max(720).default(24) }).partial();
-router.post("/feature-announcements/:key/remind-later", async (req, res) => {
+router.post("/feature-announcements/:key/remind-later", requireUser, async (req, res) => {
   const k = KeyParam.safeParse(req.params);
   const b = RemindBody.safeParse(req.body ?? {});
   if (!k.success) { res.status(400).json(envelope({ error: "INVALID_KEY" })); return; }
@@ -84,7 +88,7 @@ router.post("/feature-announcements/:key/remind-later", async (req, res) => {
   }
 });
 
-router.post("/feature-announcements/reset", async (req, res) => {
+router.post("/feature-announcements/reset", requireUser, async (req, res) => {
   try {
     const n = await resetAcknowledgements(userKeyFromReq(req));
     res.json(envelope({ result: { ok: true, deletedAcknowledgements: n } }));

@@ -1,5 +1,6 @@
 // Test doubles only; this executable has no networking or broker libraries.
 #include <cmath>
+#include <cstdio>
 #include <algorithm>
 #include <cctype>
 #include <iostream>
@@ -57,6 +58,7 @@ void StringToLower(string &s) {std::transform(s.begin(),s.end(),s.begin(),[](uns
 void StringToUpper(string &s) {std::transform(s.begin(),s.end(),s.begin(),[](unsigned char c){return std::toupper(c);});}
 string IntegerToString(long n) { return std::to_string(n); }
 bool MathIsValidNumber(double n) { return std::isfinite(n); }
+string StringFormat(const char *format,double n) { char b[64];std::snprintf(b,sizeof b,format,n);return b; }
 double MathAbs(double n) { return std::abs(n); }
 double MathRound(double n) { return std::round(n); }
 double NormalizeDouble(double v,int d) { double f=std::pow(10.0,d);return std::round(v*f)/f; }
@@ -265,6 +267,10 @@ int main() {
  reset();guardPass=false;o=run("PLACE_MARKET_ORDER",.02);check(calls==0,"broker guard");
  reset();filling=false;o=run();check(calls==0,"unsupported filling");
  reset();brokerCode=999;o=run();check(o.status=="FAILED" && o.reason.find("DO_NOT_RETRY")!=string::npos,"true request bool is not broker success");
+ // Broker requote / price changed (MQL5 TRADE_RETCODE_REQUOTE 10004, PRICE_CHANGED 10020):
+ // reported FAILED once, never re-sent by the EA, never shown as a fill.
+ for(uint rc : {10004u,10020u}){reset();brokerCode=rc;o=run("PLACE_MARKET_ORDER",.02);
+  check(o.status=="FAILED" && o.reason.find("DO_NOT_RETRY")!=string::npos && calls==1,"requote/price-changed entry fails once, not retried");}
  reset();brokerBool=false;o=run();check(o.status=="FAILED","false send cannot fill");
  reset();brokerVolume=0;o=run();check(o.status=="FAILED","missing volume never substitutes request");
  reset();brokerPrice=0;o=run();check(o.status=="FAILED","missing price never substitutes quote");

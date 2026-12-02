@@ -7,6 +7,8 @@
 
 import { costGate, DEFAULT_MAX_COST_R } from "@workspace/risk";
 import { marketSimulator } from "./marketSimulator.js";
+import { calibrate, SCANNER_CALIBRATION_KEY } from "./calibration/cache.js";
+import { directionEdgeVerdict, type DirectionEdge } from "./edge/directionEdge.js";
 
 const TRADING_STYLES = [
   "Scalping", "Intraday", "Swing", "News Avoidance", "Breakout",
@@ -56,6 +58,13 @@ export interface MarketAnalysis {
   executionEnvironment: AnalysisExecutionEnvironment;
   feedProvider?: string;
   generatedAt: string;
+  /**
+   * Whether a BUY or SELL here is a trade idea or a watch idea (roadmap A1).
+   * The raw `recommendedAction` stays as the engine made it, because that is
+   * the call that gets graded. Live-feed calls read the scanner's graded
+   * record (same engine); simulated calls are never trade ideas.
+   */
+  directionEdge: DirectionEdge;
 }
 
 // Pure analysis shape — caller supplies candles + quote so the same logic
@@ -125,6 +134,34 @@ export function analyzeMarketFromCandles(
   source: AnalysisDataSource,
   feedProvider?: string,
 ): MarketAnalysis {
+  const a = analyzeMarketFromCandlesRaw(symbol, timeframe, candles, quote, source, feedProvider);
+  return { ...a, directionEdge: analysisDirectionEdge(a) };
+}
+
+/** The direction-edge verdict for one analysis (see MarketAnalysis.directionEdge). */
+export function analysisDirectionEdge(a: Omit<MarketAnalysis, "directionEdge">): DirectionEdge {
+  const side = a.recommendedAction;
+  const directional = side === "BUY" || side === "SELL";
+  return directionEdgeVerdict({
+    side, symbol: a.symbol, timeframe: a.timeframe,
+    calibration: directional && a.dataSource === "LIVE_FEED"
+      ? calibrate(SCANNER_CALIBRATION_KEY, a.symbol, a.timeframe, a.confidenceScore)
+      : null,
+    entry: (a.entryZone.low + a.entryZone.high) / 2,
+    stopLoss: a.stopLoss, takeProfit: a.takeProfit,
+    engine: "Scanner",
+    simulated: a.dataSource !== "LIVE_FEED",
+  });
+}
+
+function analyzeMarketFromCandlesRaw(
+  symbol: string,
+  timeframe: string,
+  candles: AnalysisCandle[],
+  quote: AnalysisQuote,
+  source: AnalysisDataSource,
+  feedProvider?: string,
+): Omit<MarketAnalysis, "directionEdge"> {
   if (!candles?.length || !quote) {
     return {
       symbol, timeframe,
@@ -170,7 +207,7 @@ function analyzeCore(
   quote: AnalysisQuote,
   source: AnalysisDataSource,
   feedProvider?: string,
-): MarketAnalysis {
+): Omit<MarketAnalysis, "directionEdge"> {
   const first = closes[0]; const last = closes[closes.length - 1];
   const drift = (last - first) / first;
   const ranges = candles.map((c) => c.h - c.l);
@@ -275,7 +312,8 @@ export function generateTradeCard(symbol: string, timeframe = "M15", maxRiskUsd 
     positionSizingHint: { maxRiskUsd, suggestedLot },
     notes: a.recommendedAction === "REJECT"
       ? "Do not trade — setup quality below threshold."
-      : `${a.recommendedAction} ${symbol} from ${a.entryZone.low}–${a.entryZone.high}, SL ${a.stopLoss}, TP ${a.takeProfit}. Simulator only.`,
+      : `${a.recommendedAction} ${symbol} from ${a.entryZone.low}–${a.entryZone.high}, SL ${a.stopLoss}, TP ${a.takeProfit}. Simulator only.` +
+        (a.directionEdge.reason ? ` ${a.directionEdge.reason}` : ""),
   };
 }
 

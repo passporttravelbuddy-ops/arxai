@@ -9,6 +9,7 @@ import type { ProfitMissionScenarioProjection } from "./profitMissionScenarioPro
 
 export type ProfitMissionProbabilityProjections = {
   best: ProfitMissionScenarioProjection;
-  expected: ProfitMissionScenarioProjection;
+  /** Always null; an expected ending needs measured ending values. */
+  expected: ProfitMissionScenarioProjection | null;
   worst: ProfitMissionScenarioProjection;
 };
