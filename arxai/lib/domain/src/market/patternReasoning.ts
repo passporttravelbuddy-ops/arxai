@@ -73,6 +73,20 @@ function readLabel(read: TradeReadClass): string {
   }
 }
 
+/**
+ * What ARX measured about its patterns (roadmap 2026-12-02, A3). Detection is
+ * verified (3,200 of 3,200 planted shapes found, 3,200 of 3,200 broken ones
+ * rejected), but in the forward test on real bars none of the 32
+ * pattern-and-timeframe groups with at least 30 outcomes reached its drawn
+ * target more often than a driftless price would (Benjamini-Hochberg q 0.05;
+ * docs/PATTERN_DETECTION_QUALITY.md section 5). So a pattern names a shape. It
+ * is not a forecast, and its score is a fit to the shape, not a chance.
+ */
+export const PATTERN_FORWARD_TEST_NOTE =
+  "ARX tested its patterns forward on real bars: none of the 32 pattern and timeframe groups with enough outcomes " +
+  "reached its drawn target more often than a price with no drift would. A pattern describes shape; it does not " +
+  "predict the next move. Its confidence is how cleanly the bars fit the shape, not a chance of reaching a target.";
+
 function fmtLevel(n: number | null): string {
   if (n == null || !Number.isFinite(n)) return "the trigger level";
   // Trim to a readable precision without assuming instrument decimals.
@@ -101,7 +115,7 @@ export function buildPatternReasoningBlock(
   if (read.contextOnly) {
     decision = `${name} is context only right now — not a live read on ${input.symbol}.`;
   } else if (actionable) {
-    decision = `${name} reads as ${label} on ${input.symbol} — evidence to weigh, not a signal to act blindly.`;
+    decision = `${name} reads as ${label} on ${input.symbol}. It describes shape; it does not predict the next move.`;
   } else {
     decision = `${name} reads as ${label} on ${input.symbol}.`;
   }
@@ -141,7 +155,7 @@ export function buildPatternReasoningBlock(
       : "Invalidated if price closes back through the structure's opposite edge.";
 
   const traderTest = actionable
-    ? "Would a disciplined trader take this? Only with a confirmed trigger, room to the next level, and risk defined first."
+    ? "A confirmed shape is context, not an edge: ARX found no pattern that reaches its target more often than chance. Any trade needs its own reason, with risk defined first."
     : read.contextOnly
       ? "A disciplined trader waits — there is no live, confirmed read here yet."
       : "A disciplined trader treats this as context, not a trade — there is no clean trigger.";
