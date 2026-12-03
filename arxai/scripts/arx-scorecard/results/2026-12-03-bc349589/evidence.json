@@ -1,0 +1,297 @@
+{
+  "commit": "bc3495892631a901f63b93795c170d555ff213dd",
+  "reviewer": "Claude (agent), 2026-12-03",
+  "scope": "Re-measurement of ati/candidate-review-v1 at bc3495892 after #190-#204 (order-path fixes F1-F10, one live ticket per account, demo/self-trade limits, held rejections, arming keeps the trader's stop, readiness reads the enforced controls).",
+  "environment": "GitHub Actions; no production access; no broker, provider or email credentials.",
+  "checks": {
+    "integration": {
+      "commit": "bc3495892631a901f63b93795c170d555ff213dd",
+      "command": "pnpm run ci:integration (GitHub Actions job `integration`, isolated PostgreSQL)",
+      "environment": "GitHub Actions run 47195546083 (workflow_dispatch on ati/candidate-review-v1), disposable PostgreSQL, no provider/broker/email credentials",
+      "exit_code": 0,
+      "conclusion": "success",
+      "started_at": "2026-12-03T20:24:15Z",
+      "completed_at": "2026-12-03T20:46:15Z",
+      "log": "logs/integration.log.gz",
+      "sha256": "73ac2639da04d5b29631f4d2ce459c44ad658c1caa1714c03358294ed48727a0",
+      "raw_sha256": "612f54f2368e228d032fe7897b845215588a4adb5b825ec074427fb32949f21f"
+    },
+    "full-ci": {
+      "commit": "bc3495892631a901f63b93795c170d555ff213dd",
+      "command": "pnpm run ci (GitHub Actions job `ci`, after release-launcher tests, production build and schema push to a disposable DB)",
+      "environment": "GitHub Actions run 47195546083 (workflow_dispatch on ati/candidate-review-v1), disposable PostgreSQL, no provider/broker/email credentials",
+      "exit_code": 0,
+      "conclusion": "success",
+      "started_at": "2026-12-03T20:24:15Z",
+      "completed_at": "2026-12-03T20:54:48Z",
+      "log": "logs/full-ci.log.gz",
+      "sha256": "a6c6e811da48e0771259c16b233a7db46e7b3f8ff3d95f9160b846e2718c932a",
+      "raw_sha256": "719b6cc65316bb8a2c8ebd5722a063e4b0fcc1ee5eaeb66335ba079179052464"
+    }
+  },
+  "criteria": {
+    "verification.types": {
+      "status": "PASS",
+      "checks": [
+        "full-ci"
+      ],
+      "review": "The root ci chain runs `pnpm run typecheck` (typecheck:libs, then every artifact and scripts package) at this exact commit, and the job succeeded."
+    },
+    "verification.guards": {
+      "status": "PASS",
+      "checks": [
+        "full-ci"
+      ],
+      "review": "90/90 guards passed in ci:guards at this commit. guard-fixtures: 40/40 guard self-tests passed. CI script targets: 412 reachable. Guards changed before #168 were not re-reviewed."
+    },
+    "verification.regressions": {
+      "status": "PASS",
+      "checks": [
+        "full-ci",
+        "integration"
+      ],
+      "review": "The full ci chain and the integration lane both passed at this commit (run 47195546083) with no failures to investigate. The 2026-10-26 local production-routing smoke was not repeated."
+    },
+    "risk-governor.authority": {
+      "status": "UNKNOWN",
+      "checks": [
+        "full-ci",
+        "integration"
+      ],
+      "review": "UNKNOWN: not re-attested at this commit. Source reading on 2026-12-02/03 covered parts of this domain (and is the source of the defects fixed by #187 and #190-#202), but not every changed file and test behind this requirement, so it is not the full source review the rubric asks for. Passing guards and tests are necessary but not sufficient."
+    },
+    "risk-governor.source": {
+      "status": "UNKNOWN",
+      "checks": [
+        "full-ci",
+        "integration"
+      ],
+      "review": "UNKNOWN: not re-attested at this commit. Source reading on 2026-12-02/03 covered parts of this domain (and is the source of the defects fixed by #187 and #190-#202), but not every changed file and test behind this requirement, so it is not the full source review the rubric asks for. Passing guards and tests are necessary but not sufficient."
+    },
+    "risk-governor.callers": {
+      "status": "UNKNOWN",
+      "checks": [
+        "full-ci",
+        "integration"
+      ],
+      "review": "UNKNOWN: not re-attested at this commit. Source reading on 2026-12-02/03 covered parts of this domain (and is the source of the defects fixed by #187 and #190-#202), but not every changed file and test behind this requirement, so it is not the full source review the rubric asks for. Passing guards and tests are necessary but not sufficient."
+    },
+    "risk-governor.contract": {
+      "status": "UNKNOWN",
+      "checks": [
+        "full-ci",
+        "integration"
+      ],
+      "review": "UNKNOWN: not re-attested at this commit. Source reading on 2026-12-02/03 covered parts of this domain (and is the source of the defects fixed by #187 and #190-#202), but not every changed file and test behind this requirement, so it is not the full source review the rubric asks for. Passing guards and tests are necessary but not sufficient."
+    },
+    "risk-governor.proof": {
+      "status": "UNKNOWN",
+      "checks": [
+        "full-ci",
+        "integration"
+      ],
+      "review": "UNKNOWN: not re-attested at this commit. Source reading on 2026-12-02/03 covered parts of this domain (and is the source of the defects fixed by #187 and #190-#202), but not every changed file and test behind this requirement, so it is not the full source review the rubric asks for. Passing guards and tests are necessary but not sufficient."
+    },
+    "trade-engine.authority": {
+      "status": "UNKNOWN",
+      "checks": [
+        "full-ci",
+        "integration"
+      ],
+      "review": "UNKNOWN: not re-attested at this commit. Source reading on 2026-12-02/03 covered parts of this domain (and is the source of the defects fixed by #187 and #190-#202), but not every changed file and test behind this requirement, so it is not the full source review the rubric asks for. Passing guards and tests are necessary but not sufficient."
+    },
+    "trade-engine.source": {
+      "status": "UNKNOWN",
+      "checks": [
+        "full-ci",
+        "integration"
+      ],
+      "review": "UNKNOWN: not re-attested at this commit. Source reading on 2026-12-02/03 covered parts of this domain (and is the source of the defects fixed by #187 and #190-#202), but not every changed file and test behind this requirement, so it is not the full source review the rubric asks for. Passing guards and tests are necessary but not sufficient."
+    },
+    "trade-engine.callers": {
+      "status": "UNKNOWN",
+      "checks": [
+        "full-ci",
+        "integration"
+      ],
+      "review": "UNKNOWN: not re-attested at this commit. Source reading on 2026-12-02/03 covered parts of this domain (and is the source of the defects fixed by #187 and #190-#202), but not every changed file and test behind this requirement, so it is not the full source review the rubric asks for. Passing guards and tests are necessary but not sufficient."
+    },
+    "trade-engine.contract": {
+      "status": "UNKNOWN",
+      "checks": [
+        "full-ci",
+        "integration"
+      ],
+      "review": "UNKNOWN: not re-attested at this commit. Source reading on 2026-12-02/03 covered parts of this domain (and is the source of the defects fixed by #187 and #190-#202), but not every changed file and test behind this requirement, so it is not the full source review the rubric asks for. Passing guards and tests are necessary but not sufficient."
+    },
+    "trade-engine.proof": {
+      "status": "UNKNOWN",
+      "checks": [
+        "full-ci",
+        "integration"
+      ],
+      "review": "UNKNOWN: not re-attested at this commit. Source reading on 2026-12-02/03 covered parts of this domain (and is the source of the defects fixed by #187 and #190-#202), but not every changed file and test behind this requirement, so it is not the full source review the rubric asks for. Passing guards and tests are necessary but not sufficient."
+    },
+    "position-guardian.authority": {
+      "status": "UNKNOWN",
+      "checks": [
+        "full-ci",
+        "integration"
+      ],
+      "review": "UNKNOWN: not re-attested at this commit. Source reading on 2026-12-02/03 covered parts of this domain (and is the source of the defects fixed by #187 and #190-#202), but not every changed file and test behind this requirement, so it is not the full source review the rubric asks for. Passing guards and tests are necessary but not sufficient."
+    },
+    "position-guardian.source": {
+      "status": "UNKNOWN",
+      "checks": [
+        "full-ci",
+        "integration"
+      ],
+      "review": "UNKNOWN: not re-attested at this commit. Source reading on 2026-12-02/03 covered parts of this domain (and is the source of the defects fixed by #187 and #190-#202), but not every changed file and test behind this requirement, so it is not the full source review the rubric asks for. Passing guards and tests are necessary but not sufficient."
+    },
+    "position-guardian.callers": {
+      "status": "UNKNOWN",
+      "checks": [
+        "full-ci",
+        "integration"
+      ],
+      "review": "UNKNOWN: not re-attested at this commit. Source reading on 2026-12-02/03 covered parts of this domain (and is the source of the defects fixed by #187 and #190-#202), but not every changed file and test behind this requirement, so it is not the full source review the rubric asks for. Passing guards and tests are necessary but not sufficient."
+    },
+    "position-guardian.contract": {
+      "status": "UNKNOWN",
+      "checks": [
+        "full-ci",
+        "integration"
+      ],
+      "review": "UNKNOWN: not re-attested at this commit. Source reading on 2026-12-02/03 covered parts of this domain (and is the source of the defects fixed by #187 and #190-#202), but not every changed file and test behind this requirement, so it is not the full source review the rubric asks for. Passing guards and tests are necessary but not sufficient."
+    },
+    "position-guardian.proof": {
+      "status": "UNKNOWN",
+      "checks": [
+        "full-ci",
+        "integration"
+      ],
+      "review": "UNKNOWN: not re-attested at this commit. Source reading on 2026-12-02/03 covered parts of this domain (and is the source of the defects fixed by #187 and #190-#202), but not every changed file and test behind this requirement, so it is not the full source review the rubric asks for. Passing guards and tests are necessary but not sufficient."
+    },
+    "broker-hub.authority": {
+      "status": "UNKNOWN",
+      "checks": [
+        "full-ci",
+        "integration"
+      ],
+      "review": "UNKNOWN: not re-attested at this commit. Source reading on 2026-12-02/03 covered parts of this domain (and is the source of the defects fixed by #187 and #190-#202), but not every changed file and test behind this requirement, so it is not the full source review the rubric asks for. Passing guards and tests are necessary but not sufficient."
+    },
+    "broker-hub.source": {
+      "status": "UNKNOWN",
+      "checks": [
+        "full-ci",
+        "integration"
+      ],
+      "review": "UNKNOWN: not re-attested at this commit. Source reading on 2026-12-02/03 covered parts of this domain (and is the source of the defects fixed by #187 and #190-#202), but not every changed file and test behind this requirement, so it is not the full source review the rubric asks for. Passing guards and tests are necessary but not sufficient."
+    },
+    "broker-hub.callers": {
+      "status": "UNKNOWN",
+      "checks": [
+        "full-ci",
+        "integration"
+      ],
+      "review": "UNKNOWN: not re-attested at this commit. Source reading on 2026-12-02/03 covered parts of this domain (and is the source of the defects fixed by #187 and #190-#202), but not every changed file and test behind this requirement, so it is not the full source review the rubric asks for. Passing guards and tests are necessary but not sufficient."
+    },
+    "broker-hub.contract": {
+      "status": "UNKNOWN",
+      "checks": [
+        "full-ci",
+        "integration"
+      ],
+      "review": "UNKNOWN: not re-attested at this commit. Source reading on 2026-12-02/03 covered parts of this domain (and is the source of the defects fixed by #187 and #190-#202), but not every changed file and test behind this requirement, so it is not the full source review the rubric asks for. Passing guards and tests are necessary but not sufficient."
+    },
+    "broker-hub.proof": {
+      "status": "UNKNOWN",
+      "checks": [
+        "full-ci",
+        "integration"
+      ],
+      "review": "UNKNOWN: not re-attested at this commit. Source reading on 2026-12-02/03 covered parts of this domain (and is the source of the defects fixed by #187 and #190-#202), but not every changed file and test behind this requirement, so it is not the full source review the rubric asks for. Passing guards and tests are necessary but not sufficient."
+    },
+    "platform-safety.authority": {
+      "status": "PASS",
+      "checks": [
+        "full-ci",
+        "integration"
+      ],
+      "review": "All six lib/safety files, the single-safety-switch guard and its tests were read in full on 2026-12-03 (at 43bcd5d05). The only lib/safety change since is the `ifMissing` option of venueTradingVerdict (#203), reviewed as a diff: it stops a user-facing GET from seeding the settings row and fails closed. One authority interprets the stops, venues and scope."
+    },
+    "platform-safety.source": {
+      "status": "PASS",
+      "checks": [
+        "full-ci",
+        "integration"
+      ],
+      "review": "Read in full on 2026-12-03: lib/safety, safetyCore, liveArming, and the activate/arm/disarm/kill/rollback/reset handlers. Each switch has one canonical reader and an audited owner for engage and release; duplicate rows read as the most restrictive. Limits: two audit rows are written after the change, not in the same transaction (see limitations)."
+    },
+    "platform-safety.callers": {
+      "status": "FAIL",
+      "checks": [
+        "full-ci",
+        "integration"
+      ],
+      "review": "At this commit readiness does not consume the policy execution enforces. (1) userReadiness/engine `ready_for_live` ignores the operator arm (the env AND arm dispatch gate). (2) The operator command center shows the server env flag as the master switch. (3) /me/account-mode says 'Live trading is active' while a stop, closed venue or broker control refuses new live orders. Dispatch itself refuses those orders. Fixed by #205, merged after this commit (candidate e56326bde); not part of this measurement. #203 and #204 fixed the same class elsewhere."
+    },
+    "platform-safety.contract": {
+      "status": "PASS",
+      "checks": [
+        "full-ci",
+        "integration"
+      ],
+      "review": "Arming never releases the trader's own stop since #202 (trader arm, cockpit, approve-live and bulk repair refuse KILL_SWITCH_ENGAGED). Activation and resume handlers read in full: none releases a stop or sets the live arm. The stop's release leaves an earlier arm in force, so it is not an implicit arm; see limitations."
+    },
+    "platform-safety.proof": {
+      "status": "PASS",
+      "checks": [
+        "full-ci",
+        "integration"
+      ],
+      "review": "Tests cover both stops, duplicate rows, engage and release, activation, scope, and execution-disabled / maintenance enforcement (platform-switches, readiness-stop-switches, arming-keeps-trader-stop, readinessOperatorControls among them); they ran in this commit's CI. The approve-live route is not driven by the #202 test."
+    },
+    "operations.migrations": {
+      "status": "UNKNOWN",
+      "review": "Owner: production migrations are not applied by agents (AGENTS.md). See TIER1_OWNER_RUNBOOK \u00a71."
+    },
+    "operations.controls": {
+      "status": "UNKNOWN",
+      "review": "Owner: production controls are read on the deployed environment; nothing deployed from this candidate."
+    },
+    "operations.provider": {
+      "status": "UNKNOWN",
+      "review": "Owner: provider subscriptions and keys are the owner's."
+    },
+    "operations.legacy-owner": {
+      "status": "UNKNOWN",
+      "review": "Owner: TIER1_OWNER_RUNBOOK \u00a73."
+    },
+    "operations.demo-validation": {
+      "status": "UNKNOWN",
+      "review": "Owner: the 7 demo-bridge scenarios (\u00a75) and the broker-side SL close (\u00a75.1) need the owner's demo bridge."
+    },
+    "operations.deployment": {
+      "status": "FAIL",
+      "review": "Not deployed: the candidate is not on main (release PR #165 awaits owner approval) and Replit runs 2026-08-31 code."
+    }
+  },
+  "limitations": [
+    "20 architecture gates are UNKNOWN: they were not re-attested at this commit. Four platform-safety gates are PASS; platform-safety.callers is FAIL on divergences found at this commit (fixed by #205, merged after it and not part of this measurement).",
+    "The readers of the safety authority were read as excerpts around each read, not as whole files, and reading was how the callers divergences were found; there may be others.",
+    "Checks come from one CI run on the exact commit; logs are the job logs GitHub served, stored gzip-compressed with stored and raw SHA-256.",
+    "Operations gates are owner actions by rule.",
+    "Releasing the platform emergency stop does not clear the operator live arm, so live trading resumes at once if it was armed. A test pins the arm as unchanged. The runbook line saying live trading 'still needs its normal arming' after a release is inaccurate.",
+    "The arm-live-execution handler checks only the emergency stop, not the safety-core kill switch (dispatch still refuses on the safety core). The safety-core release and the admin emergency-kill write their audit row after the change, not in the same transaction. The approve-live route is not driven by the #202 test.",
+    "The live-model Eleanor eval FAILED on fe9a89786 (run 47058911186) and was not run on this commit. The checker wording behind that flag is unfixed.",
+    "Readiness screens were not looked at in a browser. Local full-chain runs of `pnpm run ci` are not part of this evidence.",
+    "Known limits: broker-closed executions stay FILLED and hold their slot; shared-master attribution joins by user and ticket; genuine 10011/10031 rejections wait for reconciliation; Risk Governor alerts outside the Guardian share one notification per hour each; an escalated Guardian state is re-audited on every snapshot; MT5 EA source defects need an owner recompile. #198 changed one pinned test expectation (0 to -140)."
+  ],
+  "facts": {
+    "guards": "90/90 guards passed",
+    "script_targets": "CI script targets: 412 reachable",
+    "guard_fixtures": "guard-fixtures: 40/40 guard self-tests passed",
+    "typecheck_ran": true
+  }
+}
