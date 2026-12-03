@@ -19,6 +19,8 @@ const u = (p: string) => `${BASE}${p}`;
 
 export type UnifiedPosition = {
   scope: "demo" | "live";
+  /** LIVE: the stored row; a broker ticket alone can be on two accounts. */
+  positionRowId?: number;
   brokerTicket: string | null;
   symbol: string | null;
   side: "BUY" | "SELL" | null;

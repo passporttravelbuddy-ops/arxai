@@ -268,6 +268,9 @@ export const INTEGRATION_LANE_TESTS: readonly IntegrationLaneTest[] = [
   // user_risk_events audit row for each.
   { pkg: "@workspace/api-server", script: "test:risk-governor-rules" },
   { pkg: "@workspace/api-server", script: "test:risk-governor-pipelines" },
+  { pkg: "@workspace/api-server", script: "test:live-ticket-per-account" },
+  { pkg: "@workspace/api-server", script: "test:demo-position-tracking" },
+  { pkg: "@workspace/api-server", script: "test:order-path-limits" },
   { pkg: "@workspace/api-server", script: "test:risk-governor-automation" },
   // Position Guardian: the post-fill protection check case by case, then on a
   // real DB — governed stop vs broker stop, restore through the governed
@@ -296,6 +299,7 @@ export const INTEGRATION_LANE_TESTS: readonly IntegrationLaneTest[] = [
   { pkg: "@workspace/api-server", script: "test:simulated-open" },
   // Owner decision 15: My Trades DEMO opens use the governed DEMO pipeline; LIVE stays refused.
   { pkg: "@workspace/api-server", script: "test:my-trades-demo-open" },
+  { pkg: "@workspace/api-server", script: "test:self-trade-loss-cap" },
   { pkg: "@workspace/api-server", script: "test:oms-governance" },
   // Audit round 3 (2026-11-04): per-user replay/onboarding ownership and
   // per-user mt5_state rows. Real rows and transactions; no offline equivalent.

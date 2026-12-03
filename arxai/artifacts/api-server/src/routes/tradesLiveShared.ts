@@ -22,6 +22,8 @@
 //   otherwise an audit-warn row is logged and the dispatch result is still
 //   returned to the caller (the EA can still poll + execute).
 
+import { AMBIGUOUS_TICKET_DETAIL, positionRowIdFrom, settledClosed } from "../lib/positions/ticketAccount.js";
+import { findLivePositionByTicket } from "../lib/positions/livePositionByTicket.js";
 import { livePositionLedger, livePositionColumns } from "../lib/positions/ledger.js";
 import { Router, type Request } from "express";
 import { and, eq, desc } from "drizzle-orm";
@@ -588,16 +590,16 @@ router.post("/trades/live-shared/positions/:ticket/close", requireUser, async (r
   const sharedC = await requireSharedRouting(userId);
   if (!sharedC.ok) { res.status(sharedC.status).json(sharedC.body); return; }
   const ticket = String(req.params.ticket);
-  const rows = await livePositionLedger.read({
-    where: and(eq(livePositionColumns.userId, userId), eq(livePositionColumns.brokerTicket, ticket)),
-    limit: 1,
-  });
-  const pos = rows[0];
+  const choice = await findLivePositionByTicket({ userId, ticket, positionRowId: positionRowIdFrom(req.body) });
+  if (!choice.ok) { res.status(409).json({ error: choice.reason, detail: AMBIGUOUS_TICKET_DETAIL, ...envelope() }); return; }
+  const pos = choice.row;
   if (!pos) { res.status(404).json({ error: "POSITION_NOT_FOUND", ...envelope() }); return; }
+  if (settledClosed(pos)) { res.status(409).json({ error: "POSITION_ALREADY_CLOSED", ...envelope() }); return; }
   const draft = await draftTrade({ mode: "LIVE", kind: "OPS" }, {
     userId,
     commandType: "CLOSE_LIVE_POSITION",
     brokerTicket: ticket,
+    positionRowId: pos.id,
     symbol: pos.symbol,
     side: pos.side === "SELL" ? "SELL" : "BUY",
     volume: Number(pos.volume),
@@ -624,16 +626,16 @@ router.post("/trades/live-shared/positions/:ticket/modify", requireUser, async (
     res.status(400).json({ error: "NO_FIELDS_TO_MODIFY", detail: "Provide stopLoss and/or takeProfit", ...envelope() });
     return;
   }
-  const rows = await livePositionLedger.read({
-    where: and(eq(livePositionColumns.userId, userId), eq(livePositionColumns.brokerTicket, ticket)),
-    limit: 1,
-  });
-  const pos = rows[0];
+  const choice = await findLivePositionByTicket({ userId, ticket, positionRowId: positionRowIdFrom(req.body) });
+  if (!choice.ok) { res.status(409).json({ error: choice.reason, detail: AMBIGUOUS_TICKET_DETAIL, ...envelope() }); return; }
+  const pos = choice.row;
   if (!pos) { res.status(404).json({ error: "POSITION_NOT_FOUND", ...envelope() }); return; }
+  if (settledClosed(pos)) { res.status(409).json({ error: "POSITION_ALREADY_CLOSED", ...envelope() }); return; }
   const draft = await draftTrade({ mode: "LIVE", kind: "OPS" }, {
     userId,
     commandType: "MODIFY_LIVE_SLTP",
     brokerTicket: ticket,
+    positionRowId: pos.id,
     symbol: pos.symbol,
     side: pos.side === "SELL" ? "SELL" : "BUY",
     volume: Number(pos.volume),

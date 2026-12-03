@@ -225,9 +225,10 @@ export const tradePoolAllocationsTable = pgTable("trade_pool_allocations", {
     .defaultNow()
     .$onUpdate(() => new Date()),
 }, (t) => ({
-  // Ticket uniqueness is per-user (a ticket id is only unique within one
-  // broker account), so one allocation row per (userId, brokerTicket).
-  userTicketUidx: uniqueIndex("trade_pool_allocations_user_ticket_uidx").on(t.userId, t.brokerTicket),
+  // A ticket is unique only within one broker account: one allocation row per
+  // position row holding it (rows with no position link keep one per ticket).
+  userTicketPositionUidx: uniqueIndex("trade_pool_allocations_user_ticket_position_uidx")
+    .on(t.userId, t.brokerTicket, sql`coalesce(broker_position_id, 0)`),
   statusIdx: index("trade_pool_allocations_status_idx").on(t.status),
   poolIdx: index("trade_pool_allocations_pool_idx").on(t.strategyPoolId),
 }));

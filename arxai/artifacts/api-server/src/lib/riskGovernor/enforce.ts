@@ -22,6 +22,8 @@ import { aiEntryPolicyReason, paperEntryPolicyReason } from "../safety/entryPoli
 import { readPaperEntryPosture } from "../safety/platformSwitches.js";
 import { classifyHeartbeatAgeMs, MT5_CLOSE_HEARTBEAT_ALLOWANCE_MS, heartbeatAllowsRiskReducingClose } from "../brokerHub/freshness.js";
 import { livePositionLedger, livePositionColumns } from "../positions/ledger.js";
+import { loadDemoCloses } from "./demoCloses.js";
+import { demoPendingExpired } from "../mt5/demoPendingOrder.js";
 import { listMyLivePendingOrders, type LivePendingOrderView } from "../live/livePendingOrders.js";
 import { readOpenPositions, RISK_COUNT_BASIS } from "../positions/openPositions.js";
 import { db } from "@workspace/db";
@@ -584,13 +586,22 @@ async function loadBrokerFacts(intent: TradeIntent, opts: EnforceOptions, now: D
       const lots = Number(p["lotSize"]);
       if ((side !== "BUY" && side !== "SELL") || !Number.isFinite(lots)) continue;
       if (!isLiveQueueRow(c.status, c.createdAt, now)) continue;
+      if (c.status === "PLACED_DEMO" && demoPendingExpired(p, now.getTime())) continue;
       inFlight.push({ ref: `demo_command:${c.commandId}`, symbol: String(p["symbol"] ?? ""), side, lots, at: c.createdAt, kind: "pending" });
     }
   }
   inFlight.push(...await loadActionInFlight(userId, intent.venue, now));
 
   // Realized today: LIVE uses the live ledger's closing P/L (the same bucket
-  // the dispatch daily-loss gate reads); DEMO uses the trades journal.
+  // the dispatch daily-loss gate reads); DEMO uses the trades journal plus the
+  // trader's own governed demo closes, which never reach that journal.
+  const demoCloses = intent.venue === "DEMO" ? await loadDemoCloses(userId, currency, new Date(0)) : [];
+  const demoSince = (since: Date) => demoCloses.filter((c) => c.closedAt >= since);
+  // A close with no known result leaves the total unknown, never smaller.
+  const demoPnl = (since: Date): number | null => {
+    const rows = demoSince(since);
+    return rows.some((c) => c.pnl == null) ? null : rows.reduce((s, c) => s + c.pnl!, 0);
+  };
   const [r] = intent.venue === "LIVE"
     ? await livePositionLedger.select(
       { s: sql<number>`coalesce(sum(${livePositionColumns.floatingPl}), 0)::float8` },
@@ -629,10 +640,14 @@ async function loadBrokerFacts(intent: TradeIntent, opts: EnforceOptions, now: D
       ))
       : (await db.select({ closedAt: tradesTable.closedAt, pnl: tradesTable.pnl })
           .from(tradesTable).where(and(eq(tradesTable.userId, userId), sql`${tradesTable.closedAt} is not null`))
-          .orderBy(desc(tradesTable.closedAt)).limit(ACTIVITY_CLOSES));
+          .orderBy(desc(tradesTable.closedAt)).limit(ACTIVITY_CLOSES))
+        .map((c) => ({ closedAt: c.closedAt, pnl: Number(c.pnl ?? 0) }))
+        .concat(demoCloses.filter((c) => !c.partial && c.pnl != null).map((c) => ({ closedAt: c.closedAt, pnl: c.pnl! })))
+        .sort((a, b) => b.closedAt!.getTime() - a.closedAt!.getTime()).slice(0, ACTIVITY_CLOSES);
+    if (demoPnl(weekStart) == null) throw new Error("a demo close this week has no known result");
     const openedToday = sided.filter((p) => p.at >= day).length;
     const summary = summarizeActivity(closes.map((c) => ({ closedAt: c.closedAt!, pnl: Number(c.pnl ?? 0) })),
-      openedToday, now, intent.venue === "LIVE" ? "arx_live_positions" : "trades");
+      openedToday, now, intent.venue === "LIVE" ? "arx_live_positions" : demoCloses.length > 0 ? "trades+live_positions" : "trades");
     const closedSince = async (since: Date): Promise<{ pnl: number; n: number }> => {
       const [row] = intent.venue === "LIVE"
         ? await livePositionLedger.select(
@@ -641,8 +656,8 @@ async function loadBrokerFacts(intent: TradeIntent, opts: EnforceOptions, now: D
         )
         : await db.select({ pnl: sql<number>`coalesce(sum(${tradesTable.pnl}), 0)::float8`, n: sql<number>`count(*)::int` })
             .from(tradesTable).where(and(eq(tradesTable.userId, userId), gte(tradesTable.closedAt, since)));
-      const pnl = Number(row?.pnl ?? 0);
-      const n = Number(row?.n ?? 0);
+      const pnl = Number(row?.pnl ?? 0) + (demoPnl(since) ?? 0);
+      const n = Number(row?.n ?? 0) + demoSince(since).filter((c) => !c.partial).length;
       if (!Number.isFinite(pnl) || !Number.isFinite(n)) throw new Error("closed-trade totals are not numbers");
       return { pnl, n };
     };
@@ -688,6 +703,7 @@ async function loadBrokerFacts(intent: TradeIntent, opts: EnforceOptions, now: D
     };
   }
 
+  const demoToday = demoPnl(startOfTodayUtc(now));
   return {
     account,
     accountSnapshot,
@@ -696,7 +712,7 @@ async function loadBrokerFacts(intent: TradeIntent, opts: EnforceOptions, now: D
     positions,
     inFlight,
     broker: classifyBrokerHeartbeat(conn ? { status: conn.status, lastHeartbeat: conn.lastHeartbeat } : null, now),
-    daily: { realizedPnl: Number(r?.s ?? 0), floatingPnl: posRows.length ? floating : 0 },
+    daily: { realizedPnl: demoToday == null ? null : Number(r?.s ?? 0) + demoToday, floatingPnl: posRows.length ? floating : 0 },
     activity,
     allocation,
   };

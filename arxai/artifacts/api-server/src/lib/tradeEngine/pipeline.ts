@@ -320,7 +320,7 @@ async function submitPositionOp(r: BrokerClose | BrokerModify): Promise<TradeRes
   const ops = await import("../positions/governedOps.js");
   const pos = "position" in r.target
     ? r.target.position
-    : await ops.findGovernedPosition(r.userId, r.target.ticket, r.target.lots ?? null);
+    : await ops.findGovernedPosition(r.userId, r.target.ticket, r.target.lots ?? null, { venue: r.mode });
   if (!pos) return fail("NOT_AN_ARX_GOVERNED_POSITION");
   if (pos.venue !== r.mode) return fail(`POSITION_IS_${pos.venue}`);
   const op = r.intent === "CLOSE"
@@ -355,7 +355,7 @@ async function submitPaper(r: PaperOpen | PaperClose | PaperModify): Promise<Tra
   }
   const detail = res.reason === "RISK_GOVERNOR_BLOCK"
     ? { primaryReason: res.primaryReason, blockedBy: res.blockedBy, auditEventId: res.auditEventId }
-    : res.reason === "INVALID_SLTP_GEOMETRY" && res.entryPrice !== undefined ? { entryPrice: res.entryPrice } : undefined;
+    : (res.reason === "INVALID_SLTP_GEOMETRY" || res.reason === "LIMIT_PRICE_NOT_REACHED") && res.entryPrice !== undefined ? { entryPrice: res.entryPrice } : undefined;
   return { ok: false, mode: "PAPER", intent: r.intent, commandId: null, reason: res.reason, ...(detail ? { detail } : {}) };
 }
 

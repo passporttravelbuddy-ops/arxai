@@ -16,6 +16,7 @@ import {
   type DemoBrokerResultStatus,
   type DemoCommandStatus,
 } from "@workspace/domain/safety-contracts/executionMode";
+import { demoEaPayload } from "./demoCommandPayload.js";
 
 export interface PollableRow {
   commandId: string;
@@ -23,20 +24,6 @@ export interface PollableRow {
   payload: unknown;
   sentAt: Date | null;
   eaVersionAtDispatch: string | null;
-}
-
-/** Backward-compat: ensure both `volume` and `lot` are present (mirrored) on
- *  outgoing demo-command payloads so any EA build — old (reads `lot`) or new
- *  (reads `volume` with `lot` fallback) — sees the same numeric size. Does
- *  NOT mutate the stored row; only the JSON we hand the EA. */
-export function mirrorVolumeLot(payload: unknown): unknown {
-  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return payload;
-  const p = payload as Record<string, unknown>;
-  const volNum = typeof p.volume === "number" && Number.isFinite(p.volume) ? p.volume : null;
-  const lotNum = typeof p.lot === "number" && Number.isFinite(p.lot) ? p.lot : null;
-  const v = volNum ?? lotNum;
-  if (v == null) return payload;
-  return { ...p, volume: v, lot: v };
 }
 
 export interface DemoPollCommand {
@@ -67,14 +54,16 @@ export function buildDemoPollCommands(rows: readonly PollableRow[], now: Date, t
       return {
         commandId: r.commandId,
         commandType: r.commandType,
-        payload: mirrorVolumeLot(r.payload),
+        payload: demoEaPayload(r.commandType, r.payload),
         sentAt: r.sentAt!.toISOString(),
         eaVersionAtDispatch: r.eaVersionAtDispatch,
         secondsUntilExpiry: Math.floor((expiresMs - nowMs) / 1000),
         expiresAtEpoch: Math.floor(expiresMs / 1000),
       };
     })
-    .filter((c) => c.secondsUntilExpiry >= 1);
+    // A row whose payload the EA and the governor would read differently is
+    // never served; the sweep expires it.
+    .filter((c) => c.secondsUntilExpiry >= 1 && c.payload != null);
 }
 
 /** Expiry sweep: rows the sweep may expire — still SENT, no EA report recorded, older than the cutoff. */
@@ -145,4 +134,22 @@ export function guardianTicketForResult(args: {
     return t != null && String(t) ? String(t) : null;
   }
   return null;
+}
+
+/** What the demo EA answers when the order a cancel names does not exist. */
+export const ORDER_NOT_FOUND_REASON = "REJECTED_ORDER_NOT_FOUND";
+
+/** A PC clock may run a little off; a fill outside these bounds is dated by the server. */
+const FILL_CLOCK_SKEW_MS = 5_000;
+
+/**
+ * When a demo fill happened: the EA's own time if it could be (after the
+ * command was sent, not in the future), else the server's receive time. An
+ * unreadable time must not fail the report: the fill is real.
+ */
+export function demoFilledAt(reported: string | null | undefined, sentAt: Date | null, now: Date): Date {
+  if (!reported) return now;
+  const t = Date.parse(reported);
+  if (!Number.isFinite(t) || t > now.getTime() || (sentAt != null && t < sentAt.getTime() - FILL_CLOCK_SKEW_MS)) return now;
+  return new Date(t);
 }

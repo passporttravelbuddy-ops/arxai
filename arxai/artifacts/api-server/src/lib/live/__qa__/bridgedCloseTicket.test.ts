@@ -15,6 +15,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   buildBridgedMt5CommandPayload,
+  clientDraftPayload,
+  livePendingEntryPrice,
   resolveBridgedPositionTicket,
 } from "../liveCommandPipeline.js";
 
@@ -140,4 +142,27 @@ test("entry orders carry no position ticket and never throw", () => {
       `${commandType} must not inject a positionTicket`,
     );
   }
+});
+
+test("the Risk Governor judges a pending order at the price the EA mirror sends", async () => {
+  for (const [payload, entry] of [
+    [{ price: 1.1 }, 1.1], [{ entry: 1.2 }, 1.2], [{ price: 1.1, entry: 1.2 }, 1.1], [{ price: "1.1", entry: 1.2 }, 1.2], [{}, null],
+  ] as const) {
+    assert.equal(livePendingEntryPrice(payload), entry);
+    const mirror = buildBridgedMt5CommandPayload({ commandId: "c", userId: 1, commandType: "PLACE_LIVE_PENDING_ORDER",
+      brokerTicket: null, payload, orderType: "BUY_LIMIT" });
+    assert.equal(mirror.entry ?? null, entry);
+  }
+  const { readFileSync } = await import("node:fs");
+  const source = readFileSync(new URL("../liveCommandPipeline.ts", import.meta.url), "utf8");
+  assert.match(source, /isPendingEntry \? pendingEntryPrice : null/);
+});
+
+test("a caller's draft payload cannot carry server-only keys", async () => {
+  const keep = { price: 1.1, stopLimitPrice: 1.09, liveTestCycleId: "x", selfTradeSymbolBinding: { a: 1 } };
+  assert.deepEqual(clientDraftPayload({ ...keep, killSwitchCloseBypass: {}, managementTargetV1: {}, manualClosePositionBasisV1: {},
+    pendingModifyV1: {}, allowNoStopLossThisDraft: true, referencePrice: 1, agentAdmissionV1: {}, agentOwnership: {} }), keep);
+  const { readFileSync } = await import("node:fs");
+  const source = readFileSync(new URL("../liveCommandPipeline.ts", import.meta.url), "utf8");
+  assert.match(source, /const safe = clientDraftPayload\(raw\);/);
 });

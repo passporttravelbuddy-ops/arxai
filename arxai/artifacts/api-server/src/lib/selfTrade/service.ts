@@ -150,16 +150,19 @@ export async function configureAgent(
 ): Promise<ServiceResult<{ agentId: number }>> {
   // AACI Security handshake (Phase 2) — advisory-additive. Map the riskiest
   // permission the patch touches to a sensitive action.
-  const hsAction =
-    patch.newsTradingPermission === "ALLOW"
-      ? "ENABLE_NEWS_TRADING"
-      : patch.baseMaxTrades !== undefined || patch.extensionMaxTrades !== undefined
-        ? "INCREASE_MAX_LOT"
-        : "CHANGE_AUTONOMY";
-  const hs = await enforceSensitiveAction(hsAction, {
-    userId: actor.userId, role: actor.role, authenticated: true,
-  });
-  if (!hs.ok) return { ok: false, error: hs.reasonCode, message: hs.userMessage };
+  // Each permission the patch touches is checked: allowing news no longer
+  // hides a size change, and a size change is no longer checked as autonomy.
+  const actions = [
+    ...(patch.newsTradingPermission === "ALLOW" ? ["ENABLE_NEWS_TRADING" as const] : []),
+    ...(["maxLotPerTrade", "riskPerTradePct", "maxConcurrentPositions", "baseMaxTrades", "extensionMaxTrades"] as const)
+      .some((k) => patch[k] !== undefined) ? ["INCREASE_MAX_LOT" as const] : [],
+  ];
+  for (const action of actions.length ? actions : (["CHANGE_AUTONOMY"] as const)) {
+    const hs = await enforceSensitiveAction(action, {
+      userId: actor.userId, role: actor.role, authenticated: true,
+    });
+    if (!hs.ok) return { ok: false, error: hs.reasonCode, message: hs.userMessage };
+  }
   return db.transaction(async (tx) => {
     // Common order with admission/funding: agent before settings/ledger.
     const [lockedAgent] = await tx.select({ id: selfTradeAgentsTable.id }).from(selfTradeAgentsTable)
@@ -360,6 +363,13 @@ export async function toggleKillSwitch(
       userId: actor.userId, role: actor.role, authenticated: true,
     });
     if (!hs.ok) return { ok: false, error: hs.reasonCode, message: hs.userMessage };
+  }
+  // A ref that names no agent would show as engaged and halt nothing.
+  if (engaged && scope === "AGENT" && scopeRef?.trim()) {
+    const ref = scopeRef.trim().toUpperCase();
+    const known = await db.select({ id: selfTradeAgentsTable.id }).from(selfTradeAgentsTable)
+      .where(sql`upper(${selfTradeAgentsTable.agentKey}) = ${ref} or ${selfTradeAgentsTable.id}::text = ${ref}`).limit(1);
+    if (!known.length) return { ok: false, error: "UNKNOWN_AGENT", message: `No agent has the id or key "${scopeRef.trim()}". Nothing was halted.` };
   }
   const result = await db.transaction(async (tx) => {
     const existing = await tx

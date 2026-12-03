@@ -100,6 +100,7 @@ test("the v2 command poll serves only rows it claimed; a second poll gets nothin
   ] as never[];
   const events: string[] = [];
   const deps = {
+    executionAllowed: async () => true,
     list: async () => rows.filter((r: { arxCommandId: string }) => !picked.has(r.arxCommandId)),
     claim: async ({ commandIds }: { commandIds: string[] }) => {
       // "b" was claimed by a racing poll between projection and CAS.
@@ -110,11 +111,40 @@ test("the v2 command poll serves only rows it claimed; a second poll gets nothin
     },
     recordPickup: async (row: { commandId: string }) => { events.push(row.commandId); },
   };
-  const first = await claimBridgeV2CommandsForEa(1, 7, Date.now(), deps as never);
+  const first = await claimBridgeV2CommandsForEa(1, 7, "live", Date.now(), deps as never);
   assert.deepEqual(first.map((c) => c.arxCommandId), ["a"]);
   assert.deepEqual(events, ["a"]);
-  const second = await claimBridgeV2CommandsForEa(1, 7, Date.now(), deps as never);
+  const second = await claimBridgeV2CommandsForEa(1, 7, "live", Date.now(), deps as never);
   assert.deepEqual(second, []);
+});
+test("the v2 command poll claims nothing for a non-live account, an unattributed bridge, or while execution is off", async () => {
+  const run = async (connId: number | null, account: string | null, allowed: boolean) => {
+    const calls: string[] = [];
+    const got = await claimBridgeV2CommandsForEa(1, connId, account, Date.now(), {
+      executionAllowed: async () => allowed,
+      list: async () => { calls.push("list"); return [{ arxCommandId: "a" }]; },
+      claim: async () => { calls.push("claim"); return [{ id: 1, commandId: "a" }]; },
+      recordPickup: async () => {},
+    } as never);
+    return [got.length, calls.join()];
+  };
+  for (const account of ["demo", "contest", "", null]) assert.deepEqual(await run(7, account, true), [0, ""], String(account));
+  assert.deepEqual(await run(null, "live", true), [0, ""]);
+  assert.deepEqual(await run(7, "live", false), [0, ""]);
+  assert.deepEqual(await run(7, "live", true), [1, "list,claim"]);
+  assert.deepEqual(await run(7, "REAL", true), [1, "list,claim"]);
+});
+test("the v2 channel serves signed market entries bound to this bridge only", () => {
+  const egress = readFileSync(new URL("../../bridgeV2/egress.ts", import.meta.url), "utf8");
+  const claim = readFileSync(new URL("../../bridgeV2/commandClaim.ts", import.meta.url), "utf8");
+  assert.match(egress, /if \(bridgeConnectionId == null\) return \[\];/);
+  assert.match(egress, /eq\(arxLiveCommandsTable\.commandType, "PLACE_LIVE_MARKET_ORDER"\)/);
+  assert.match(egress, /if \(!hasIntactCommandSignature\(r\)\) continue;/);
+  assert.doesNotMatch(egress, /"CLOSE_LIVE_POSITION"/);
+  for (const src of [egress, claim]) {
+    assert.match(src, /eq\(arxLiveCommandsTable\.bridgeConnectionId, bridgeConnectionId\)/);
+    assert.doesNotMatch(src, /isNull\(arxLiveCommandsTable\.bridgeConnectionId\)/);
+  }
 });
 test("the v2 route claims instead of re-projecting, and egress stays a pure read", () => {
   const route = readFileSync(new URL("../../../routes/bridgeV2.ts", import.meta.url), "utf8");

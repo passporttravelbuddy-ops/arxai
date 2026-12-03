@@ -52,7 +52,8 @@ export function newestSyncMs(syncTimes: Array<number | null>): number | null {
  * offline), which is exactly when we must keep every open position visible.
  */
 export function isSnapshotReliable(snapshotAtMs: number | null, windowMs: number, now: number): boolean {
-  return snapshotAtMs != null && now - snapshotAtMs <= windowMs;
+  // A sweep dated after the server's clock has no verifiable age.
+  return snapshotAtMs != null && now - snapshotAtMs >= 0 && now - snapshotAtMs <= windowMs;
 }
 
 export interface RowFreshness {

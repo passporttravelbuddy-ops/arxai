@@ -16,6 +16,8 @@
 //
 // Mount path: /api/me/live/*
 
+import { AMBIGUOUS_TICKET_DETAIL, positionRowIdFrom, settledClosed, targetPositionFrom } from "../lib/positions/ticketAccount.js";
+import { findLivePositionByTicket } from "../lib/positions/livePositionByTicket.js";
 import { createAccountSnapshotScheduler } from "../lib/live/accountSnapshotScheduler.js";
 import { createSseWriter } from "../lib/perf/sseWriter.js";
 import { classifyHeartbeatAgeMs, heartbeatAgeSecondsFrom, isHeartbeatAgeSecondsFresh } from "../lib/brokerHub/freshness.js";
@@ -33,7 +35,7 @@ import { tryConsumeToken } from "../lib/concurrency/rateLimit.js";
 import { userOneClickSettingsTable } from "@workspace/db";
 import { livePositionLedger, livePositionColumns } from "../lib/positions/ledger.js";
 import { selectLiveOpenPositions } from "../lib/positions/openPositions.js";
-import { getUserLiveSnapshotMarkerMs, getUserAccountConnection, listUserConnections } from "../lib/brokerHub/connections.js";
+import { getUserLiveSnapshotMarkers, getUserAccountConnection, listUserConnections } from "../lib/brokerHub/connections.js";
 import { accountFiguresOf, connectionAccountSnapshot } from "../lib/brokerHub/accountSnapshot.js";
 import { Router, type Request, type Response } from "express";
 import { and, eq } from "drizzle-orm";
@@ -80,6 +82,9 @@ import {
   toInvestorLiveBalanceWire,
 } from "../lib/live/investorLiveBalance.js";
 import { operatorRoleFromSession } from "../lib/security/adminRoleGate.js";
+
+/** 90s — comfortably longer than the EA sync cadence. */
+const STALE_POSITION_SWEEP_MS = 90_000;
 
 const router = Router();
 
@@ -511,17 +516,19 @@ router.get("/me/live/positions", requireUser, async (req, res) => {
   // are flagged "broker confirmation pending". `closedAt` (set only on a
   // broker-confirmed CLOSE command) is the single authoritative closed signal.
   // READ-ONLY — nothing is mutated or auto-closed here (ALERT_ONLY).
-  const STALE_MS = 90_000; // 90s — comfortably longer than the EA sync cadence
+  const STALE_MS = STALE_POSITION_SWEEP_MS;
   const now = Date.now();
   // Reliability is driven by the bridge's "complete sweep landed" marker
   // (last_positions_snapshot_at), stamped on EVERY ingest including an empty
   // book — NOT by the newest row timestamp (which would decay to unreliable on
-  // a flat broker and pin closed rows on screen). Max across the user's
-  // non-revoked, non-demo bridges so any live bridge counts.
-  const snapshotAtMs = await getUserLiveSnapshotMarkerMs(userId);
-  const snapshotReliable = isSnapshotReliable(snapshotAtMs, STALE_MS, now);
+  // a flat broker and pin closed rows on screen). Each row is judged by its own
+  // live bridge's marker: one account's sweep cannot hide another account's
+  // open position.
+  const markers = await getUserLiveSnapshotMarkers(userId);
+  const reliableFor = (r: { bridgeConnectionId: number }) =>
+    isSnapshotReliable(markers.forBridge(r.bridgeConnectionId), STALE_MS, now);
   const classifyOf = (r: (typeof allRows)[number]) =>
-    classifyRow(r.lastSyncedAt ? new Date(r.lastSyncedAt).getTime() : null, { windowMs: STALE_MS, now, snapshotReliable });
+    classifyRow(r.lastSyncedAt ? new Date(r.lastSyncedAt).getTime() : null, { windowMs: STALE_MS, now, snapshotReliable: reliableFor(r) });
 
   const rows = includeStale ? allRows : allRows.filter((r) => {
     if (r.closedAt) return false; // closed rows never shown in open view
@@ -569,8 +576,12 @@ router.get("/me/live/positions", requireUser, async (req, res) => {
   // recent complete push) but open positions exist, the open book may not match
   // the broker yet. Surface the required "waiting for broker confirmation" copy
   // rather than hiding the positions. READ-ONLY.
+  const listedOpen = rows.filter((r) => !r.closedAt);
+  const snapshotReliable = listedOpen.length > 0
+    ? listedOpen.every(reliableFor)
+    : isSnapshotReliable(markers.latestMs, STALE_MS, now);
   const snapshotWarning: string | null =
-    !snapshotReliable && rows.some((r) => !r.closedAt) ? POSITION_SYNC_INCOMPLETE_WARNING : null;
+    !snapshotReliable && listedOpen.length > 0 ? POSITION_SYNC_INCOMPLETE_WARNING : null;
 
   res.json({ items, count: items.length, snapshotWarning, snapshotReliable, notLiveReason: null, ...modeScopeEnvelope(scope), ...envelope() });
 });
@@ -582,16 +593,15 @@ router.post("/me/live/positions/:ticket/close", requireUser, async (req, res) =>
   if (!userId) { res.status(401).json({ error: "AUTH_REQUIRED" }); return; }
   const ticket = String(req.params.ticket ?? "");
   req.log.info({ action: "CLOSE_TRADE_REQUESTED", userId, ticket, scope: "live" }, "trade.close.requested");
-  const rows = await livePositionLedger.read({
-    where: and(eq(livePositionColumns.userId, userId), eq(livePositionColumns.brokerTicket, ticket)),
-    limit: 1,
-  });
-  const pos = rows[0];
+  const choice = await findLivePositionByTicket({ userId, ticket, positionRowId: positionRowIdFrom(req.body) });
+  if (!choice.ok) { res.status(409).json({ error: choice.reason, detail: AMBIGUOUS_TICKET_DETAIL, ...envelope() }); return; }
+  const pos = choice.row;
   if (!pos) { res.status(404).json({ error: "POSITION_NOT_FOUND" }); return; }
+  if (settledClosed(pos)) { res.status(409).json({ error: "POSITION_ALREADY_CLOSED", ...envelope() }); return; }
 
   const draft = await draftTrade({ mode: "LIVE", kind: "OPS" }, {
     userId, commandType: "CLOSE_LIVE_POSITION",
-    brokerTicket: ticket, symbol: pos.symbol, side: pos.side as "BUY" | "SELL",
+    brokerTicket: ticket, positionRowId: pos.id, symbol: pos.symbol, side: pos.side as "BUY" | "SELL",
     volume: Number(pos.volume), sourcePage: "LIVE_POSITIONS_CLOSE",
   });
   if (!draft.ok) {
@@ -650,7 +660,7 @@ router.post("/me/live/positions/close-all", requireUser, async (req, res) => {
       }
       const draft = await draftTrade({ mode: "LIVE", kind: "OPS" }, {
         userId, commandType: "CLOSE_LIVE_POSITION",
-        brokerTicket: ticket, symbol: pos.symbol, side: pos.side as "BUY" | "SELL",
+        brokerTicket: ticket, positionRowId: pos.id, symbol: pos.symbol, side: pos.side as "BUY" | "SELL",
         volume: Number(pos.volume), sourcePage: "LIVE_POSITIONS_CLOSE_ALL",
       });
       if (!draft.ok) {
@@ -686,16 +696,15 @@ router.post("/me/live/positions/:ticket/modify", requireUser, async (req, res) =
   if (newSL == null && newTP == null) {
     res.status(400).json({ error: "NO_CHANGES", detail: "Provide newStopLoss or newTakeProfit" }); return;
   }
-  const rows = await livePositionLedger.read({
-    where: and(eq(livePositionColumns.userId, userId), eq(livePositionColumns.brokerTicket, ticket)),
-    limit: 1,
-  });
-  const pos = rows[0];
+  const choice = await findLivePositionByTicket({ userId, ticket, positionRowId: positionRowIdFrom(req.body) });
+  if (!choice.ok) { res.status(409).json({ error: choice.reason, detail: AMBIGUOUS_TICKET_DETAIL, ...envelope() }); return; }
+  const pos = choice.row;
   if (!pos) { res.status(404).json({ error: "POSITION_NOT_FOUND" }); return; }
+  if (settledClosed(pos)) { res.status(409).json({ error: "POSITION_ALREADY_CLOSED", ...envelope() }); return; }
 
   const draft = await draftTrade({ mode: "LIVE", kind: "OPS" }, {
     userId, commandType: "MODIFY_LIVE_SLTP",
-    brokerTicket: ticket, symbol: pos.symbol, side: pos.side as "BUY" | "SELL",
+    brokerTicket: ticket, positionRowId: pos.id, symbol: pos.symbol, side: pos.side as "BUY" | "SELL",
     volume: Number(pos.volume), newStopLoss: newSL, newTakeProfit: newTP,
     sourcePage: "LIVE_POSITIONS_MODIFY",
   });
@@ -819,14 +828,11 @@ router.get("/me/live/command-status/:commandId", requireUser, async (req, res) =
       (typeof payload?.["brokerTicket"] === "string" ? String(payload["brokerTicket"]) : null);
     let positionClosedAt: Date | string | null = null;
     if (targetTicket) {
-      const posRows = await livePositionLedger.select(
-        { closedAt: livePositionColumns.closedAt },
-        {
-          where: and(eq(livePositionColumns.userId, userId), eq(livePositionColumns.brokerTicket, targetTicket)),
-          limit: 1,
-        },
-      );
-      positionClosedAt = posRows[0]?.closedAt ?? null;
+      // The position this close was signed for; an ambiguous ticket confirms nothing.
+      const closed = await findLivePositionByTicket({
+        userId, ticket: targetTicket, positionRowId: targetPositionFrom(payload)?.positionRowId, account: cmd,
+      });
+      positionClosedAt = closed.ok ? closed.row?.closedAt ?? null : null;
     }
     const verdict = resolveLiveCloseConfirmation({
       positionClosedAt,
@@ -1159,6 +1165,7 @@ router.get("/me/live/refresh-snapshot", requireUser, async (req, res) => {
   // Authoritative per-connection snapshot (owner decision 16): the figures the
   // EA delivered, all-null when never synced (never a default 0).
   const acct = accountFiguresOf(connectionAccountSnapshot(conn));
+  const markers = await getUserLiveSnapshotMarkers(userId);
 
   const snapshot = buildLiveAccountSnapshot({
     userId,
@@ -1169,12 +1176,11 @@ router.get("/me/live/refresh-snapshot", requireUser, async (req, res) => {
       floatingPl: r.floatingPl, stopLoss: r.stopLoss, takeProfit: r.takeProfit,
       closedAt: r.closedAt, reconcileState: r.reconcileState,
       lastSyncedAtMs: r.lastSyncedAt ? new Date(r.lastSyncedAt).getTime() : null,
+      bridgeConnectionId: r.bridgeConnectionId,
     })),
     quotes: undefined,
     account: acct,
-    lastPositionsSnapshotAtMs: conn?.lastPositionsSnapshotAt
-      ? new Date(conn.lastPositionsSnapshotAt).getTime()
-      : null,
+    snapshotMarkerForBridge: markers.forBridge,
     now,
   });
 
@@ -1189,10 +1195,11 @@ router.get("/me/live/refresh-snapshot", requireUser, async (req, res) => {
 
   // Light reconciliation — DB open count vs bridge-reported open count.
   const dbOpenCount = posRows.length;
-  const bridgeOpenCount = conn?.lastPositionsSnapshotAt
-    ? (posRows.filter((r) => r.reconcileState !== "BROKER_ABSENT").length)
-    : dbOpenCount;
-  const ghostsDetected = Math.max(0, dbOpenCount - bridgeOpenCount);
+  // Each row is judged by its own bridge's last complete sweep. With any row
+  // whose sweep is not current, the broker's count was not read: null, not 0.
+  const sweepsCurrent = posRows.every((r) => isSnapshotReliable(markers.forBridge(r.bridgeConnectionId), STALE_POSITION_SWEEP_MS, now));
+  const ghostsDetected = sweepsCurrent ? posRows.filter((r) => (r.brokerAbsentSnapshotCount ?? 0) > 0).length : null;
+  const bridgeOpenCount = ghostsDetected == null ? null : dbOpenCount - ghostsDetected;
 
   res.json({
     ok: true,
@@ -1315,6 +1322,7 @@ router.get("/me/live/account-stream", requireUser, async (req, res) => {
       // The authoritative per-connection snapshot (owner decision 16) applies
       // exactly that rule.
       const acct = accountFiguresOf(connectionAccountSnapshot(conn));
+      const markers = await getUserLiveSnapshotMarkers(userId);
       const snapshot = buildLiveAccountSnapshot({
         userId,
         accountMode: "LIVE_SHARED",
@@ -1324,6 +1332,7 @@ router.get("/me/live/account-stream", requireUser, async (req, res) => {
           floatingPl: r.floatingPl, stopLoss: r.stopLoss, takeProfit: r.takeProfit,
           closedAt: r.closedAt, reconcileState: r.reconcileState,
           lastSyncedAtMs: r.lastSyncedAt ? new Date(r.lastSyncedAt).getTime() : null,
+      bridgeConnectionId: r.bridgeConnectionId,
         })),
         // No EA quote push yet → no fresh quotes supplied → P/L falls back to the
         // broker floating P/L from the last snapshot, labelled by its real age.
@@ -1335,9 +1344,7 @@ router.get("/me/live/account-stream", requireUser, async (req, res) => {
         // Bridge's last complete positions snapshot — used by the adapter to
         // classify broker-confirmed-absent rows for display exclusion. The
         // select-all query already fetches this column; access it directly.
-        lastPositionsSnapshotAtMs: conn?.lastPositionsSnapshotAt
-          ? new Date(conn.lastPositionsSnapshotAt).getTime()
-          : null,
+        snapshotMarkerForBridge: markers.forBridge,
         now: Date.now(),
       });
       const partsOn = await fetchInvestorBalanceParts(userId);

@@ -39,6 +39,8 @@ export interface PositionEvidenceRow {
   volume: number;
   openedAt: Date | null;
   closedAt: Date | null;
+  /** False when the position is shown to be on another account than the command. */
+  sameAccount?: boolean;
 }
 
 export interface LateResultEvidenceRow {
@@ -168,7 +170,7 @@ export function classifyUnknownCommand(
     };
   }
   if (ticketNonEmpty(facts.brokerTicket)) {
-    const byTicket = evidence.positions.find((p) => p.brokerTicket === facts.brokerTicket);
+    const byTicket = evidence.positions.find((p) => p.brokerTicket === facts.brokerTicket && p.sameAccount !== false);
     if (byTicket) {
       return {
         action: "RESOLVE_FILLED",

@@ -22,6 +22,7 @@
 // the terminal.
 import { db, arxLiveCommandsTable } from "@workspace/db";
 import { and, desc, eq, inArray, isNotNull, sql } from "drizzle-orm";
+import { sameBrokerAccountRef } from "../positions/ticketAccount.js";
 import { livePositionLedger, livePositionColumns } from "../positions/ledger.js";
 
 import { WORKING_PENDING_STATUSES, selectWorkingPendingOrders, type LivePendingOrderView } from "./livePendingOrdersView.js";
@@ -42,6 +43,9 @@ export async function listMyLivePendingOrders(userId: number, nowMs: number = Da
     brokerTicket: arxLiveCommandsTable.brokerTicket,
     payload: arxLiveCommandsTable.payload,
     createdAt: arxLiveCommandsTable.createdAt,
+    bridgeConnectionId: arxLiveCommandsTable.bridgeConnectionId,
+    accountLogin: arxLiveCommandsTable.accountLogin,
+    brokerServer: arxLiveCommandsTable.brokerServer,
   }).from(arxLiveCommandsTable)
     .where(and(
       eq(arxLiveCommandsTable.userId, userId),
@@ -57,10 +61,18 @@ export async function listMyLivePendingOrders(userId: number, nowMs: number = Da
   const positionTickets = new Set<string>();
   if (tickets.length > 0) {
     const pos = await livePositionLedger.select(
-      { brokerTicket: livePositionColumns.brokerTicket },
+      {
+        brokerTicket: livePositionColumns.brokerTicket,
+        bridgeConnectionId: livePositionColumns.bridgeConnectionId,
+        accountLogin: livePositionColumns.accountLogin,
+        brokerServer: livePositionColumns.brokerServer,
+      },
       { where: and(eq(livePositionColumns.userId, userId), inArray(livePositionColumns.brokerTicket, tickets)) },
     );
-    for (const p of pos) if (p.brokerTicket) positionTickets.add(String(p.brokerTicket));
+    // A position on another account with this number is not this order's fill.
+    for (const p of pos) {
+      if (recent.some((r) => r.brokerTicket === p.brokerTicket && sameBrokerAccountRef(r, p) !== false)) positionTickets.add(String(p.brokerTicket));
+    }
   }
   // Cancel / modify from ARX: the latest broker-confirmed modify of each order
   // (its tracked levels) and any control still in flight.

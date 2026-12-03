@@ -84,26 +84,39 @@ export function localGuardHelperNames(code: string): Set<string> {
   return names;
 }
 
-export function findUnscopedWriteRoutes(): string[] {
+/**
+ * One handler's own code: up to the next router call of ANY kind or the next
+ * top-level definition. Ending a write handler at the next WRITE handler let a
+ * guarded GET, or a helper defined in between, vouch for an open route.
+ */
+export function handlerSegment(code: string, start: number): string {
+  const rest = code.slice(start + 1);
+  const end = rest.search(/\brouter\.\w+\(|\n(?:export|async|function|const|let|class|interface|type)\b/);
+  return end < 0 ? code.slice(start) : code.slice(start, start + 1 + end);
+}
+
+/** Unguarded write handlers in one route file. */
+export function unscopedWritesIn(name: string, source: string): string[] {
   const found: string[] = [];
-  for (const name of readdirSync(ROUTES).sort()) {
-    if (!name.endsWith(".ts") || name.endsWith(".test.ts")) continue;
-    const code = stripComments(read(join(ROUTES, name)));
-    const prefixGuards = routerLevelGuards(code, localGuardHelperNames(code));
-    const fileWide = /router\.use\(\s*(require\w+|bridgeAuth\w*)\s*\)/.test(code);
-    const matches = [...code.matchAll(HANDLER)];
-    const helpers = localGuardHelpers(code);
-    matches.forEach((m, i) => {
-      const [, method, path] = m;
-      if (path!.startsWith("/admin")) return; // central product-role gate
-      if (fileWide || prefixGuards.some((p) => path === p || path!.startsWith(`${p}/`))) return;
-      const end = i + 1 < matches.length ? matches[i + 1]!.index! : code.length;
-      const segment = code.slice(m.index!, end);
-      if (GUARD.test(segment) || (helpers && helpers.test(segment))) return;
-      found.push(`${name} ${method!.toUpperCase()} ${path}`);
-    });
+  const code = stripComments(source);
+  const prefixGuards = routerLevelGuards(code, localGuardHelperNames(code));
+  const fileWide = /router\.use\(\s*(require\w+|bridgeAuth\w*)\s*\)/.test(code);
+  const helpers = localGuardHelpers(code);
+  for (const m of code.matchAll(HANDLER)) {
+    const [, method, path] = m;
+    if (path!.startsWith("/admin")) continue; // central product-role gate
+    if (fileWide || prefixGuards.some((p) => path === p || path!.startsWith(`${p}/`))) continue;
+    const segment = handlerSegment(code, m.index!);
+    if (GUARD.test(segment) || (helpers && helpers.test(segment))) continue;
+    found.push(`${name} ${method!.toUpperCase()} ${path}`);
   }
   return found;
+}
+
+export function findUnscopedWriteRoutes(): string[] {
+  return readdirSync(ROUTES).sort()
+    .filter((n) => n.endsWith(".ts") && !n.endsWith(".test.ts"))
+    .flatMap((n) => unscopedWritesIn(n, read(join(ROUTES, n))));
 }
 
 export function checkUnscopedWriteRoutes(): CheckResult {

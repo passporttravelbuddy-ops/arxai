@@ -13,7 +13,7 @@
 
 import { isHeartbeatAgeMsFresh } from "../lib/brokerHub/freshness.js";
 import { livePositionLedger, livePositionColumns } from "../lib/positions/ledger.js";
-import { getUserLiveBridge } from "../lib/brokerHub/connections.js";
+import { getUserLiveBridge, getUserLiveSnapshotMarkers } from "../lib/brokerHub/connections.js";
 import { Router, type Request } from "express";
 import { and, eq, isNull, isNotNull, sql } from "drizzle-orm";
 import { requireUser } from "../lib/auth/middleware.js";
@@ -163,7 +163,13 @@ router.get("/me/live/slot-summary", requireUser, async (req, res) => {
   const snapshotAtMs = conn?.lastPositionsSnapshotAt
     ? new Date(conn.lastPositionsSnapshotAt).getTime()
     : null;
-  const snapshotReliable = isSnapshotReliable(snapshotAtMs, SNAPSHOT_FRESH_MS, now);
+  // Each row is judged by its own live bridge's marker.
+  const markers = await getUserLiveSnapshotMarkers(userId);
+  const reliableFor = (p: { bridgeConnectionId: number }) =>
+    isSnapshotReliable(markers.forBridge(p.bridgeConnectionId), SNAPSHOT_FRESH_MS, now);
+  const snapshotReliable = openPositions.length > 0
+    ? openPositions.every(reliableFor)
+    : isSnapshotReliable(markers.latestMs, SNAPSHOT_FRESH_MS, now);
 
   // 6. Derive floating P/L, used-margin estimate, per-position payload. We count
   //    every VISIBLE open position (broker-confirmed-fresh, plus stale/missing
@@ -186,7 +192,7 @@ router.get("/me/live/slot-summary", requireUser, async (req, res) => {
     if (syncedMs != null) {
       lastSnapshotMs = lastSnapshotMs == null ? syncedMs : Math.max(lastSnapshotMs, syncedMs);
     }
-    const cls = classifyRow(syncedMs, { windowMs: SNAPSHOT_FRESH_MS, now, snapshotReliable });
+    const cls = classifyRow(syncedMs, { windowMs: SNAPSHOT_FRESH_MS, now, snapshotReliable: reliableFor(p) });
     // Visible = not broker-confirmed-absent. A stale row stays visible (and
     // counted) whenever we lack a reliable snapshot proving it closed.
     const visible = !cls.brokerConfirmedAbsent;

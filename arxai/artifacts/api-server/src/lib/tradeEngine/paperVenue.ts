@@ -71,6 +71,7 @@ export type PaperRefusal =
   | { ok: false; reason: "PAPER_ORDER_NOT_OPEN" }
   | { ok: false; reason: "PAPER_ORDER_CHANGED" | "PAPER_EXIT_ALREADY_REACHED" }
   | { ok: false; reason: "INVALID_SLTP_GEOMETRY"; entryPrice?: number }
+  | { ok: false; reason: "LIMIT_PRICE_NOT_REACHED"; entryPrice: number }
   | { ok: false; reason: "RISK_GOVERNOR_BLOCK"; primaryReason: string | null; blockedBy: string[]; auditEventId: number | null };
 
 export type PaperResult = { ok: true; order: PaperOrderRow | null; replayed?: boolean } | PaperRefusal;
@@ -491,8 +492,15 @@ export async function openPaperOrder(a: PaperOpenArgs): Promise<PaperResult> {
   const nowMs = Date.now();
   const q = a.quote ?? null;
   const marketPx = q ? (a.side === "BUY" ? q.ask : q.bid) : getMockPrice(a.symbol, nowMs);
-  // A quoted open is always a market fill at the quote, never at a caller price.
-  const px = q ? marketPx : a.entryPrice ?? marketPx;
+  // Every open is a fill at the market price, never at a caller price: the
+  // ledger values it at the same market a moment later, so a caller price away
+  // from it would book a profit nobody traded. A limit fills only when the
+  // market is already at its price or better (the book holds no resting orders).
+  const px = marketPx;
+  if (!q && a.orderType === "LIMIT" && a.entryPrice != null
+    && (a.side === "BUY" ? marketPx > a.entryPrice : marketPx < a.entryPrice)) {
+    return { ok: false, reason: "LIMIT_PRICE_NOT_REACHED", entryPrice: marketPx };
+  }
   const exitPx = q ? paperExitQuote(a.side, q) : px;
   if (!validPaperOpenBracket(a.side, a.stopLoss, a.takeProfit, px, exitPx)) {
     return { ok: false, reason: "INVALID_SLTP_GEOMETRY", entryPrice: px };
@@ -502,7 +510,7 @@ export async function openPaperOrder(a: PaperOpenArgs): Promise<PaperResult> {
   const risk = await enforcePreTradeRisk({
     userId: a.userId, venue: "PAPER", origin: a.origin ?? "manual", action: "OPEN",
     symbol: a.symbol, side: a.side, lots: a.lots,
-    entryPrice: q ? null : a.entryPrice, stopLoss: a.stopLoss, takeProfit: a.takeProfit,
+    entryPrice: null, stopLoss: a.stopLoss, takeProfit: a.takeProfit,
     ...(a.intentRef ? { intentRef: a.intentRef } : {}),
   }, {
     paperAccountId: a.paperAccountId,

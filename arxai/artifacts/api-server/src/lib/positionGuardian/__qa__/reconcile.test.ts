@@ -15,7 +15,9 @@
 //   - a partial fill is guarded at its filled size; an approved partial close
 //     leaves the remainder governed and protected, a full close ends it,
 //   - a reconnect re-reconciles and re-audits every governed position once,
-//   - the trader's own bridge snapshot is broker truth for their positions.
+//   - the trader's own bridge snapshot is broker truth for their positions,
+//   - an unprotected position reaches the trader: once per position and state,
+//     never swallowed by another warning, a muted source or quiet hours.
 //
 // Run: pnpm --filter @workspace/api-server run test:position-guardian-reconcile
 
@@ -28,6 +30,8 @@ import {
   db,
   livePositionsTable,
   mt5DemoCommandsTable,
+  userNotificationPreferencesTable,
+  userNotificationsTable,
   userRiskEventsTable,
   usersTable,
 } from "@workspace/db";
@@ -55,6 +59,8 @@ async function deleteFixtures(): Promise<void> {
   const users = await db.select({ id: usersTable.id }).from(usersTable).where(eq(usersTable.email, EMAIL));
   const ids = users.map((u) => u.id);
   if (!ids.length) return;
+  await db.delete(userNotificationsTable).where(inArray(userNotificationsTable.userId, ids));
+  await db.delete(userNotificationPreferencesTable).where(inArray(userNotificationPreferencesTable.userId, ids));
   await db.delete(userRiskEventsTable).where(inArray(userRiskEventsTable.userId, ids));
   await db.delete(arxLivePositionsTable).where(inArray(arxLivePositionsTable.userId, ids));
   await db.delete(arxLiveCommandsTable).where(inArray(arxLiveCommandsTable.userId, ids));
@@ -344,4 +350,92 @@ test("live: after a partial close the remainder stays guarded; after the full cl
 
   await livePositionWriter.update({ volume: 0, closedAt: new Date() }, mine);
   assert.equal(await reconcilePosition("LIVE", userId, TICKET, { trigger: "fill", submit: accept }), null);
+});
+
+// ── The escalation reaches the trader ───────────────────────────────────────
+
+/** Notifications are fire-and-forget: wait until `n` rows exist (or the deadline passes). */
+async function notices(n: number) {
+  const until = Date.now() + 3_000;
+  for (;;) {
+    const rows = await db.select().from(userNotificationsTable).where(eq(userNotificationsTable.userId, userId))
+      .orderBy(userNotificationsTable.id);
+    if (rows.length >= n || Date.now() > until) return rows;
+    await new Promise((r) => setTimeout(r, 25));
+  }
+}
+const clearNotices = () => db.delete(userNotificationsTable).where(eq(userNotificationsTable.userId, userId));
+
+async function seedSecondLive(ticket: string): Promise<void> {
+  const filledAt = new Date(Date.now() - 10 * 60_000);
+  await db.insert(arxLiveCommandsTable).values({
+    commandId: "qa_open_2", userId, commandType: "PLACE_LIVE_MARKET_ORDER", status: "LIVE_FILLED",
+    symbol: "GBPUSD", side: "BUY", orderType: "MARKET_BUY", requestedVolume: 0.1, executedVolume: 0.1,
+    stopLoss: 1.25, takeProfit: 1.3, brokerTicket: ticket, filledAt, sourcePage: "LIVE_TRADE_TICKET",
+  });
+  await db.insert(arxLivePositionsTable).values({
+    userId, bridgeConnectionId: 1, brokerTicket: ticket, symbol: "GBPUSD", side: "BUY", volume: 0.1,
+    entryPrice: 1.27, currentPrice: 1.27, stopLoss: null, takeProfit: 1.3, openedAt: filledAt,
+    sourceCommandId: "qa_open_2", lastSyncedAt: new Date(Date.now() - 5_000),
+  });
+}
+
+test("a second unprotected position gets its own alert, even after another risk warning this hour", async () => {
+  await clearNotices();
+  const { logRiskEvent } = await import("../../riskGovernor/riskEvents.js");
+  await logRiskEvent({ userId, eventType: "pre_trade", severity: "warning", decision: "warning", reason: "Unrelated warning." });
+  await notices(1);
+  await seedLive({ brokerStop: null });
+  await seedSecondLive("880003");
+  await reconcilePosition("LIVE", userId, TICKET, { trigger: "snapshot", submit: refuse });
+  await notices(2);
+  await reconcilePosition("LIVE", userId, "880003", { trigger: "snapshot", submit: refuse });
+  const rows = (await notices(3)).filter((r) => r.message !== "Unrelated warning.");
+  assert.equal(rows.length, 2);
+  assert.match(rows[0]!.message, /880001/);
+  assert.match(rows[1]!.message, /880003/);
+  for (const r of rows) {
+    assert.equal(r.severity, "critical");
+    assert.equal(r.title, "Open position needs your decision");
+    assert.equal(r.actionTarget, "/risk-events");
+  }
+});
+
+test("a repeated identical escalation is one alert; a different state on the same position is a new one", async () => {
+  await clearNotices();
+  await seedLive({ brokerStop: null });
+  for (let i = 0; i < 3; i++) {
+    await reconcilePosition("LIVE", userId, TICKET, { trigger: "snapshot", submit: refuse });
+    await notices(1);
+  }
+  await seedLive({ brokerStop: 1.08 });
+  await reconcilePosition("LIVE", userId, TICKET, { trigger: "snapshot", submit: refuse });
+  const rows = await notices(2);
+  assert.equal(rows.length, 2);
+  assert.match(rows[1]!.message, /1\.08/);
+});
+
+test("muted risk alerts cannot silence an unprotected position, but do silence an unreadable one", async () => {
+  await clearNotices();
+  await db.insert(userNotificationPreferencesTable).values({ userId, riskAlertsEnabled: false, inAppEnabled: false })
+    .onConflictDoUpdate({ target: userNotificationPreferencesTable.userId, set: { riskAlertsEnabled: false, inAppEnabled: false } });
+  await seedLive({ brokerStop: 1.095, syncedAgoMs: 10 * 60_000 });
+  await reconcilePosition("LIVE", userId, TICKET, { trigger: "sweep", submit: accept });
+  await seedLive({ brokerStop: null });
+  await reconcilePosition("LIVE", userId, TICKET, { trigger: "snapshot", submit: refuse });
+  const rows = await notices(1);
+  await db.delete(userNotificationPreferencesTable).where(eq(userNotificationPreferencesTable.userId, userId));
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0]!.severity, "critical");
+  assert.match(rows[0]!.message, /please set the stop yourself/);
+});
+
+test("a stop the guardian is restoring is a warning, not a critical alert", async () => {
+  await clearNotices();
+  await seedLive({ brokerStop: null });
+  await reconcilePosition("LIVE", userId, TICKET, { trigger: "snapshot", submit: accept });
+  const rows = await notices(1);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0]!.severity, "warning");
+  assert.equal(rows[0]!.title, "Position Guardian is restoring a stop");
 });

@@ -180,7 +180,7 @@ test("poll serves oldest-sent first with a TTL and drops expired rows", () => {
   assert.equal(out[0]!.secondsUntilExpiry, 30);
   assert.equal(out[1]!.secondsUntilExpiry, 115);
   assert.equal(out[0]!.expiresAtEpoch, Math.floor((at(90).getTime() + 120_000) / 1000));
-  assert.deepEqual(out[0]!.payload, { lot: 0.01, volume: 0.01 }, "volume/lot mirror kept");
+  assert.deepEqual(out[0]!.payload, { lotSize: 0.01, lot: 0.01, volume: 0.01 }, "every size key carries the governed size");
 });
 
 test("expiry sweep selects only SENT rows with no EA report, past the cutoff", () => {
