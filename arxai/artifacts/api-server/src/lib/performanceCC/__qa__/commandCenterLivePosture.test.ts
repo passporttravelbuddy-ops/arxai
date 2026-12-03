@@ -16,7 +16,7 @@ import assert from "node:assert/strict";
 
 const database = await import("@workspace/db");
 
-const state = { armed: true, shellFails: false };
+const state = { armed: true, shellFails: false, holds: [] as string[] };
 
 function chain(): Record<string, unknown> {
   const q: Record<string, unknown> = {};
@@ -48,6 +48,10 @@ mock.module("../../safety/platformSwitches.js", {
       liveBrokerExecution: { envEnabled: true, operatorArmed: true, enabled: true, armedAt: null, armedBy: null, armedBridgeId: null },
     }),
   },
+});
+
+mock.module("../../safety/tradingHalt.js", {
+  namedExports: { venueTradingVerdict: async () => ({ allowed: state.holds.length === 0, reasons: state.holds }) },
 });
 
 const { buildCommandCenter } = await import("../commandCenter.js");

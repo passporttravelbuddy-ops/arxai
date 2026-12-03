@@ -24,6 +24,7 @@
 import { computeAccountShell } from "../../routes/meAccountShell.js";
 import { getMyArming } from "../live/liveArming.js";
 import { readPlatformSwitches, type PlatformSwitches } from "../safety/platformSwitches.js";
+import { venueTradingVerdict } from "../safety/tradingHalt.js";
 import { hhmm } from "./platformLivePosture.js";
 import {
   computeAccountModePrecedence,
@@ -53,6 +54,8 @@ export interface AccountPostureReads {
   };
   arming: { isArmed?: boolean | null } | null;
   switches: Pick<PlatformSwitches, "liveBrokerExecution">;
+  /** Why new live orders are refused right now (venueTradingVerdict), or null. */
+  liveEntryHoldReason?: string | null;
 }
 
 /** Pure: the account posture from the same inputs /api/me/account-mode reads. */
@@ -70,11 +73,12 @@ export function accountPostureFrom(reads: AccountPostureReads, at: Date = new Da
     accountShellTradingMode: reads.accountShell.tradingMode,
     accountShellTradingStatus: reads.accountShell.tradingStatus,
     needsReviewItems: typeof nri === "number" ? nri > 0 : nri === true,
+    liveEntryHoldReason: reads.liveEntryHoldReason ?? null,
   });
   const state: AccountLivePosture["state"] =
     p.currentAccountMode !== "LIVE_SHARED"
       ? "NOT_LIVE"
-      : liveExecutionArmed && p.cleanBlockedReason == null
+      : liveExecutionArmed && p.cleanBlockedReason == null && !reads.liveEntryHoldReason
         ? "LIVE_ARMED"
         : "LIVE_BLOCKED";
   return {
@@ -105,13 +109,14 @@ export function unknownAccountPosture(at: Date = new Date()): AccountLivePosture
 /** The caller's account posture, read the way the cockpit reads it. Never throws. */
 export async function readAccountLivePosture(userId: number): Promise<AccountLivePosture> {
   try {
-    const [accountShell, arming, switches] = await Promise.all([
+    const [accountShell, arming, switches, venue] = await Promise.all([
       // skipInvestorSnapshot: the resolver only reads tradingMode/tradingStatus/notes.
       computeAccountShell(userId, { skipInvestorSnapshot: true }),
       getMyArming(userId),
       readPlatformSwitches(),
+      venueTradingVerdict({ userId, venue: "LIVE", ifMissing: "fail_closed" }),
     ]);
-    return accountPostureFrom({ accountShell, arming, switches });
+    return accountPostureFrom({ accountShell, arming, switches, liveEntryHoldReason: venue.allowed ? null : venue.reasons.join(" ") });
   } catch {
     return unknownAccountPosture();
   }
