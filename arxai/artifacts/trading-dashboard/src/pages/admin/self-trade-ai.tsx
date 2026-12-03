@@ -1,15 +1,15 @@
 // Task #211 — /self-trade-ai (Self-Trade AI — Control Room, Foundation)
 //
 // OPERATOR-ONLY control room for the funded autonomous trading-agent fleet.
-// FOUNDATION PHASE: schema + controls + observability ONLY. NO autonomous
-// order execution exists yet — that arrives in later phases behind the
-// existing 16-gate live pipeline, Risk Governor, allocation, and kill
-// switches. Every agent reports EXECUTION_NOT_IMPLEMENTED until then.
+// There is no always-on loop: agents trade only inside a "Run autonomous
+// cycle" request. That cycle can dispatch REAL live orders for ACTIVE agents in
+// LIVE mode at autonomy 2 or higher, through the existing 16-gate live
+// pipeline, Risk Governor, allocation and kill switches.
 //
 // SAFETY: wrapped in AdminDiagnosticsGate (also blocks admin-previewing-as-user).
 // The server independently requires an ADMIN/OWNER session on every endpoint
 // and a trimmed reason (>=3 chars) on every mutation (fail-closed audit row).
-// Nothing on this page places, modifies, or closes a real trade.
+// Only the autonomous cycle can place, modify or close a real trade.
 import { useEffect, useMemo, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -113,18 +113,17 @@ function fmtTime(s: string | null | undefined): string {
   return Number.isNaN(d.getTime()) ? "—" : d.toLocaleString();
 }
 
-// ── Foundation banner (honest execution status) ──────────────────────────────
-function FoundationBanner() {
+// ── Execution status banner ──────────────────────────────────────────────────
+export function ExecutionStatusBanner() {
   return (
-    <Alert className="border-cyan-500/30 bg-cyan-500/5">
-      <ShieldAlert className="h-4 w-4 text-cyan-300" />
-      <AlertTitle>Foundation phase — observation &amp; control only</AlertTitle>
+    <Alert className="border-amber-500/30 bg-amber-500/5">
+      <ShieldAlert className="h-4 w-4 text-amber-300" />
+      <AlertTitle>Running an autonomous cycle can place real orders</AlertTitle>
       <AlertDescription className="text-xs text-muted-foreground">
-        Agents can be created, funded, configured, and governed here, but autonomous
-        order execution is <span className="font-semibold text-foreground">not active yet</span>.
-        When it ships, every agent order will route through the existing 16-gate live
-        pipeline, Risk Governor, per-user allocation, and kill switches — nothing here
-        bypasses any safety surface.
+        Nothing trades on its own. When an admin runs an autonomous cycle, ACTIVE agents in LIVE
+        mode at autonomy 2 or higher can send <span className="font-semibold text-foreground">real live orders</span>.
+        Every order goes through the 16-gate live pipeline, Risk Governor, per-user allocation and
+        kill switches. SHADOW agents never send orders.
       </AlertDescription>
     </Alert>
   );
@@ -168,7 +167,7 @@ export function OverviewTab() {
   const byStatus = (data.byStatus ?? {}) as Record<string, number>;
   return (
     <div className="space-y-4">
-      <FoundationBanner />
+      <ExecutionStatusBanner />
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
         <StatCard label="Total agents" value={String(data.totalAgents)} tone="info" />
         <StatCard label="Active" value={String(data.activeAgents)} tone="success" />
@@ -739,8 +738,8 @@ function SettingsTab() {
         <Card>
           <CardHeader><CardTitle className="text-sm">About the fleet</CardTitle></CardHeader>
           <CardContent className="space-y-2 text-xs text-muted-foreground">
-            <p>Agents are funded operator-owned (or per-user) trading bots. The foundation phase manages their lifecycle, capital ledger, risk envelope, autonomy, and kill switches.</p>
-            <p>Autonomous execution is not active yet. When it ships, all orders route through the existing 16-gate live pipeline — this control room never bypasses a safety gate.</p>
+            <p>Agents are funded operator-owned (or per-user) trading bots. This page manages their lifecycle, capital ledger, risk envelope, autonomy, and kill switches.</p>
+            <p>An admin-run autonomous cycle can send real live orders for ACTIVE, LIVE-mode agents at autonomy 2 or higher. Every order goes through the existing 16-gate live pipeline; nothing here bypasses a safety gate.</p>
           </CardContent>
         </Card>
       </div>

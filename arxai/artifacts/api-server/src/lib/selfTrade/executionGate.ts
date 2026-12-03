@@ -13,9 +13,9 @@
 // - Daily P/L, open-position counts, and trades-taken are derived from REAL
 //   execution rows / broker positions only — never from intents.
 
-import { livePositionColumns } from "../positions/ledger.js";
+import { livePositionColumns, livePositionLedger } from "../positions/ledger.js";
 import { selectLiveOpenPositions, RISK_COUNT_BASIS } from "../positions/openPositions.js";
-import { eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import {
   db,
   selfTradeAgentExecutionsTable,
@@ -86,16 +86,20 @@ function toQuotaContext(
 }
 
 /**
- * Realized P/L for the day from CLOSED executions (real fills only) PLUS the
- * floating P/L of still-open FILLED executions (read from the real broker
- * arx_live_positions rows). Executions whose realized P/L could not be computed
- * from genuine fills contribute 0 — never an invented number.
+ * Realized P/L for the day from CLOSED executions (real fills only), PLUS the
+ * floating P/L of still-open FILLED executions, PLUS the live ledger's closing
+ * P/L of FILLED executions whose position closed today without an agent close
+ * (a stop or target at the broker, or a close by hand): the execution stays
+ * FILLED, so without this a stop-out counted as no loss at all.
+ *
+ * An amount that is not recorded is never read as 0: `dailyPnlComplete` is
+ * false and `dailyPnlUsd` is only the part that is known.
  */
 export async function computeAgentDailyPnlUsd(
   agentId: number,
   executingUserId: number | null,
   now: Date,
-): Promise<{ dailyPnlUsd: number; openPositionsCount: number }> {
+): Promise<{ dailyPnlUsd: number; dailyPnlComplete: boolean; openPositionsCount: number }> {
   const start = startOfUtcDay(now);
   const execs = await db
     .select()
@@ -103,10 +107,12 @@ export async function computeAgentDailyPnlUsd(
     .where(eq(selfTradeAgentExecutionsTable.agentId, agentId));
 
   let realizedToday = 0;
+  let dailyPnlComplete = true;
   for (const e of execs) {
     if (e.status !== "CLOSED") continue;
     if (!e.closedAt || e.closedAt < start) continue;
     if (e.realizedPnl != null) realizedToday += e.realizedPnl;
+    else dailyPnlComplete = false;
   }
 
   const filled = execs.filter((e) => e.status === "FILLED" && e.brokerTicket != null);
@@ -140,10 +146,28 @@ export async function computeAgentDailyPnlUsd(
     });
     for (const p of exposure) {
       if (p.floatingPl != null) floating += Number(p.floatingPl);
+      else dailyPnlComplete = false;
+    }
+    // The row an execution opened (sourceCommandId), else the row with its
+    // ticket: a ticket alone can name another account's position.
+    const rows = await livePositionLedger.read({ where: and(
+      eq(livePositionColumns.userId, executingUserId),
+      inArray(livePositionColumns.brokerTicket, tickets),
+    ) });
+    for (const e of filled) {
+      const named = rows.filter((p) => p.brokerTicket === e.brokerTicket);
+      const own = named.filter((p) => e.commandId != null && p.sourceCommandId === e.commandId);
+      // Filled, but the broker has not reported the position yet.
+      if (named.length === 0) dailyPnlComplete = false;
+      for (const p of own.length > 0 ? own : named) {
+        if (p.closedAt == null || p.closedAt < start) continue;
+        if (p.floatingPl != null) realizedToday += Number(p.floatingPl);
+        else dailyPnlComplete = false;
+      }
     }
   }
 
-  return { dailyPnlUsd: round2(realizedToday + floating), openPositionsCount };
+  return { dailyPnlUsd: round2(realizedToday + floating), dailyPnlComplete, openPositionsCount };
 }
 
 function round2(n: number): number {
@@ -176,7 +200,7 @@ export async function evaluateAgentExecution(
   });
 
   const tradesTakenToday = await countAgentFilledTradesToday(agent.id, now);
-  const { dailyPnlUsd, openPositionsCount } = await computeAgentDailyPnlUsd(
+  const { dailyPnlUsd, dailyPnlComplete, openPositionsCount } = await computeAgentDailyPnlUsd(
     agent.id,
     executingUserId,
     now,
@@ -211,6 +235,9 @@ export async function evaluateAgentExecution(
     killEngaged: kill.killed,
     openPositionsCount,
     maxConcurrentPositions: settings.maxConcurrentPositions,
+    // A loss already past the cap blocks even when more is still unknown.
+    dailyPnlUsd: dailyPnlComplete || dailyPnlUsd <= -settings.maxDailyLossUsd ? dailyPnlUsd : null,
+    maxDailyLossUsd: settings.maxDailyLossUsd,
     executingUserId,
     hasMasterLiveAccess,
     now: now.getTime(),

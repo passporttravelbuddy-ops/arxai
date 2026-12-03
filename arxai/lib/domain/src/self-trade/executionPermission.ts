@@ -47,6 +47,11 @@ export interface ExecutionPermissionInput {
   openPositionsCount: number;
   maxConcurrentPositions: number;
 
+  /** Today's agent P/L in account currency; null when part of it is not known. Omitted: not checked. */
+  dailyPnlUsd?: number | null;
+  /** The agent's daily loss cap; 0 or less = no cap. */
+  maxDailyLossUsd?: number;
+
   // Execution identity.
   executingUserId: number | null;
   hasMasterLiveAccess: boolean;
@@ -122,6 +127,16 @@ export function evaluateExecutionPermission(
       "MAX_CONCURRENT_POSITIONS",
       `Max concurrent positions reached (${input.openPositionsCount}/${input.maxConcurrentPositions}).`,
     );
+  }
+  // The daily loss cap stops new entries. Managing and closing never pass here.
+  const lossCap = input.maxDailyLossUsd ?? 0;
+  if (input.dailyPnlUsd !== undefined && lossCap > 0) {
+    if (input.dailyPnlUsd === null || !Number.isFinite(input.dailyPnlUsd)) {
+      return block("DAILY_PNL_UNKNOWN", "Today's profit or loss is not fully known, so the agent's daily loss cap cannot be checked.");
+    }
+    if (input.dailyPnlUsd <= -lossCap) {
+      return block("DAILY_LOSS_CAP", `The agent's daily loss cap is reached (${input.dailyPnlUsd} of -${lossCap}).`);
+    }
   }
   if (input.thesis == null) {
     return block("NO_THESIS", "No trade thesis (no protective stop / no edge).");

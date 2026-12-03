@@ -514,6 +514,7 @@ export async function runDecisionCycle(
   }
 
   // Cycle-global context (read once, shared across all candidates).
+  let killReadFailed = false;
   const [governorEval, handshakeResults, killEngaged] = await Promise.all([
     loadPlatformHalt().catch((err) => {
       logger.warn({ err }, "self-trade: platform halt read failed (degrading to UNKNOWN)");
@@ -523,12 +524,21 @@ export async function runDecisionCycle(
       logger.warn({ err }, "self-trade: handshake run failed (degrading to UNAVAILABLE)");
       return null;
     }),
-    globalKillEngaged().catch(() => false),
+    // An unreadable stop switch is treated as engaged, never as off.
+    globalKillEngaged().catch((err) => {
+      logger.warn({ err }, "self-trade: kill switch read failed (treating as engaged)");
+      killReadFailed = true;
+      return true;
+    }),
   ]);
 
   const governor = governorFromHalt(governorEval);
   const handshake = mapHandshakes(handshakeResults);
-  if (killEngaged) notes.push("Global Self-Trade kill switch engaged — all decisions blocked.");
+  if (killEngaged) {
+    notes.push(killReadFailed
+      ? "Global Self-Trade kill switch could not be read — all decisions blocked."
+      : "Global Self-Trade kill switch engaged — all decisions blocked.");
+  }
   if (governor.status === "UNKNOWN") notes.push("Risk Governor state unavailable — decisions degraded.");
   if (handshakeResults === null) notes.push("Handshake network unavailable — readiness unknown, decisions degraded.");
 
