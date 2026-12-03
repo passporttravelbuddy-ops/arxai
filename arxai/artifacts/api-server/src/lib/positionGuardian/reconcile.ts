@@ -24,7 +24,7 @@ import { chooseTicketRow, commandActsOnPosition, sameBrokerAccountRef, type Brok
 import { readOpenPositions } from "../positions/openPositions.js";
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { arxLiveCommandsTable, db, mt5DemoCommandsTable, userRiskEventsTable } from "@workspace/db";
-import { logRiskEvent } from "../riskGovernor/riskEvents.js";
+import { logRiskEvent, type RiskEventNotice } from "../riskGovernor/riskEvents.js";
 import { logger } from "../logger.js";
 import { MT5_HEARTBEAT_OFFLINE_AT_MS, classifyHeartbeatAt, heartbeatIsOnline } from "../brokerHub/freshness.js";
 import {
@@ -33,6 +33,7 @@ import {
   type BrokerProtection,
   type GovernedProtection,
   type GuardianAssessment,
+  type GuardianFinding,
 } from "./assess.js";
 
 export type GuardianVenue = "DEMO" | "LIVE";
@@ -265,6 +266,23 @@ async function lastGuardianEvent(userId: number, venue: GuardianVenue, ticket: s
   return row ?? null;
 }
 
+/** Risk is, or may be, above what was governed: the trader must hear it whatever is muted. */
+const UNPROTECTED: readonly GuardianFinding[] = ["STOP_MISSING", "STOP_WIDENED", "SIDE_MISMATCH", "SIZE_EXCEEDED"];
+
+/** One alert per position and state, so no other warning can swallow it. */
+function guardianNotice(args: { venue: GuardianVenue; ticket: string; positionRowId: number | null | undefined;
+  assessment: GuardianAssessment; escalate: boolean; failed: boolean }): RiskEventNotice {
+  const critical = args.failed || (args.escalate && args.assessment.findings.some((f) => UNPROTECTED.includes(f)));
+  return {
+    notificationType: GUARDIAN_EVENT,
+    severity: critical ? "critical" : "warning",
+    title: critical ? "Open position needs your decision"
+      : args.escalate ? "Open position could not be verified" : "Position Guardian is restoring a stop",
+    key: [GUARDIAN_EVENT, args.venue, args.positionRowId ?? args.ticket, stateKey(args.assessment),
+      args.failed ? "refused" : args.escalate ? "escalated" : "correcting"].join(":"),
+  };
+}
+
 const stateKey = (a: GuardianAssessment) => `${a.action}:${a.findings.join(",")}`;
 
 // ── Entry points ────────────────────────────────────────────────────────────
@@ -321,6 +339,7 @@ export async function reconcilePosition(venue: GuardianVenue, userId: number, ti
         severity: escalate ? "critical" : correction.attempted ? "warning" : "info",
         decision: escalate || correction.attempted ? "warning" : "pass",
         reason,
+        notice: guardianNotice({ venue, ticket, positionRowId: facts.governed.positionRowId, assessment, escalate, failed }),
         details: {
           source: "position_guardian", venue, ticket, trigger: opts.trigger, state: stateKey(assessment),
           findings: assessment.findings, action: assessment.action, escalated: escalate,
