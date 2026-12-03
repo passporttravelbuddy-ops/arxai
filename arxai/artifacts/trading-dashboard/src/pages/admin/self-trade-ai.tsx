@@ -527,10 +527,10 @@ function RiskRulesTab() {
                 <NumField label="Max lot / trade" value={form.maxLotPerTrade} onChange={(v) => set("maxLotPerTrade", v)} />
                 <NumField label="Max concurrent positions" value={form.maxConcurrentPositions} onChange={(v) => set("maxConcurrentPositions", v)} />
                 <NumField label="Max daily loss (USD)" value={form.maxDailyLossUsd} onChange={(v) => set("maxDailyLossUsd", v)} />
-                <NumField label="Max weekly loss (USD)" value={form.maxWeeklyLossUsd} onChange={(v) => set("maxWeeklyLossUsd", v)} />
+                <NumField label="Max loss, last 7 days (USD)" value={form.maxWeeklyLossUsd} onChange={(v) => set("maxWeeklyLossUsd", v)} />
                 <div />
                 <NumField label="Daily profit goal (USD)" value={form.dailyProfitGoalUsd} onChange={(v) => set("dailyProfitGoalUsd", v)} />
-                <NumField label="Weekly profit goal (USD)" value={form.weeklyProfitGoalUsd} onChange={(v) => set("weeklyProfitGoalUsd", v)} />
+                <NumField label="Weekly profit goal (USD, not used yet)" value={form.weeklyProfitGoalUsd} onChange={(v) => set("weeklyProfitGoalUsd", v)} />
                 <div />
                 <NumField label="Daily minimum trades" value={form.dailyMinTrades} onChange={(v) => set("dailyMinTrades", v)} />
                 <NumField label="Base max trades" value={form.baseMaxTrades} onChange={(v) => set("baseMaxTrades", v)} />
@@ -538,9 +538,9 @@ function RiskRulesTab() {
               </div>
 
               <div className="grid gap-3 md:grid-cols-3">
-                <div><Label className="text-xs">Allowed symbols (comma-sep)</Label><Input value={form.allowedSymbols} onChange={(e) => set("allowedSymbols", e.target.value)} placeholder="EURUSD, XAUUSD" /></div>
-                <div><Label className="text-xs">Allowed sessions (comma-sep)</Label><Input value={form.allowedSessions} onChange={(e) => set("allowedSessions", e.target.value)} placeholder="LONDON, NEWYORK" /></div>
-                <div><Label className="text-xs">Allowed strategies (comma-sep)</Label><Input value={form.allowedStrategies} onChange={(e) => set("allowedStrategies", e.target.value)} placeholder="TREND, BOS" /></div>
+                <div><Label className="text-xs">Allowed symbols (comma-sep, empty = none)</Label><Input value={form.allowedSymbols} onChange={(e) => set("allowedSymbols", e.target.value)} placeholder="EURUSD, XAUUSD" /></div>
+                <div><Label className="text-xs">Allowed sessions (comma-sep, empty = any)</Label><Input value={form.allowedSessions} onChange={(e) => set("allowedSessions", e.target.value)} placeholder="LONDON, NEWYORK, ASIA" /></div>
+                <div><Label className="text-xs">Allowed strategies (comma-sep, empty = any)</Label><Input value={form.allowedStrategies} onChange={(e) => set("allowedStrategies", e.target.value)} placeholder="TREND_CONTINUATION, LIQUIDITY_SWEEP" /></div>
               </div>
 
               <div className="grid gap-3 md:grid-cols-3">
