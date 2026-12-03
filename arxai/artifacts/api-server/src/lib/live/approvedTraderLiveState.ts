@@ -43,6 +43,7 @@ import {
 import { getMyArming } from "./liveArming.js";
 import { resolveRouting } from "../adminTrading/routingResolver.js";
 import { loadPlatformSettings, platformStopWith, stopSourceEngaged, type PlatformStopSource } from "../safety/platformSwitches.js";
+import { brokerControlBlocks, readBrokerOperatorControls, type BrokerControlBlock } from "../safety/tradingHalt.js";
 import { normalizeProductRole, type ProductRole } from "../auth/productRole.js";
 import { logger } from "../logger.js";
 
@@ -83,6 +84,10 @@ export interface ApprovedTraderLiveState {
   platformStopEngaged: boolean;
   /** The engaged install-wide stops, emergency stop first. */
   platformStopSources: PlatformStopSource[];
+  /** The admin's LIVE venue switch (platform mode LIVE and live enabled); dispatch refuses entries while it is closed. */
+  liveVenueOpen: boolean;
+  /** Broker operator controls that refuse a new live position (the Risk Governor enforces the same list at dispatch). */
+  brokerControlBlocks: BrokerControlBlock[];
   sharedLiveTradingEnabled: boolean;
 
   // ---- Risk profile ---------------------------------------------------
@@ -138,6 +143,8 @@ const USER_SAFE_BLOCK_COPY: Record<string, string> = {
     "Arm live trading to execute. Every dispatch still re-checks all Phase B safety gates.",
   SERVER_LIVE_EXECUTION_OFF:
     "Live execution is currently paused for maintenance. It will resume automatically once re-enabled.",
+  LIVE_VENUE_CLOSED: "The live venue is switched off by the admin. No new live positions can be opened.",
+  BROKER_CONTROLS_HOLD: "New live positions are held by the broker's operator controls. Trades will resume once your operator releases them.",
   RISK_PROFILE_INCOMPLETE: "Complete your risk settings (max lot, daily loss limit, symbols) to continue.",
 };
 
@@ -164,6 +171,8 @@ function failClosedState(userId: number): ApprovedTraderLiveState {
     emergencyKillSwitch: true,
     platformStopEngaged: true,
     platformStopSources: ["platform_emergency_stop", "safety_core_kill_switch"],
+    liveVenueOpen: false,
+    brokerControlBlocks: ["broker_controls_unreadable"],
     sharedLiveTradingEnabled: false,
     riskProfileReady: false,
     approvedSymbols: [],
@@ -258,6 +267,9 @@ export async function buildApprovedTraderLiveState(
     const stop = await platformStopWith(platform.switches);
     const emergencyKillSwitch = stopSourceEngaged(stop, "platform_emergency_stop");
     const sharedLiveTradingEnabled = platform.config?.sharedLiveTradingEnabled === true;
+    // The venue switch and the broker's operator controls dispatch also enforces.
+    const liveVenueOpen = platform.switches.venueOpen.LIVE;
+    const brokerBlocks = brokerControlBlocks(await readBrokerOperatorControls(), { venue: "LIVE", opensNewRisk: true });
 
     // ---- Risk profile -------------------------------------------------
     const approvedSymbols = Array.isArray(accessRow?.allowedSymbols)
@@ -312,6 +324,8 @@ export async function buildApprovedTraderLiveState(
     else if (!executionActivated) blockingReasonCode = "LIVE_CONFIRMATION_REQUIRED";
     else if (!armed) blockingReasonCode = "LIVE_ARMING_PENDING";
     else if (!serverLiveOn) blockingReasonCode = "SERVER_LIVE_EXECUTION_OFF";
+    else if (!liveVenueOpen) blockingReasonCode = "LIVE_VENUE_CLOSED";
+    else if (brokerBlocks.length > 0) blockingReasonCode = "BROKER_CONTROLS_HOLD";
     else if (!riskProfileReady) blockingReasonCode = "RISK_PROFILE_INCOMPLETE";
 
     const executionReady = blockingReasonCode === null;
@@ -341,6 +355,8 @@ export async function buildApprovedTraderLiveState(
       emergencyKillSwitch,
       platformStopEngaged: stop.engaged,
       platformStopSources: [...stop.sources],
+      liveVenueOpen,
+      brokerControlBlocks: brokerBlocks,
       sharedLiveTradingEnabled,
       riskProfileReady,
       approvedSymbols,

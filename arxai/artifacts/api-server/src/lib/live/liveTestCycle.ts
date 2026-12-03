@@ -42,7 +42,8 @@ import { computeRealizedPnlUsd } from "./realizedPnl.js";
 import { resolveContractSize, resolveQuoteToAccountFx } from "../mt5/contractSize.js";
 import { getAccountCurrency } from "./accountCurrency.js";
 import { resolveLiveCloseConfirmation, hasCloseErrorReason } from "./closeConfirmation.js";
-import { liveBrokerExecutionEnabled, resolveLiveBrokerExecutionEnabledAsync } from "./phaseBConfig.js";
+import { resolveLiveBrokerExecutionEnabledAsync } from "./phaseBConfig.js";
+import { venueTradingVerdict } from "../safety/tradingHalt.js";
 import { logger } from "../logger.js";
 
 const PINNED_SYMBOL = "EURUSD" as const;
@@ -106,13 +107,22 @@ export async function runPrecheck(userId: number): Promise<{
 
   // 1. master switch
   const masterAsync = await resolveLiveBrokerExecutionEnabledAsync().catch(() => false);
-  const masterOk = liveBrokerExecutionEnabled() || masterAsync === true;
+  // Dispatch gate 1 reads the server env AND the operator arm; the env alone is not it.
+  const masterOk = masterAsync === true;
   checks.push({
     key: "master_switch_on",
     ok: masterOk,
     detail: masterOk
-      ? "ARX_LIVE_BROKER_EXECUTION_ENABLED resolves to true"
-      : "ARX_LIVE_BROKER_EXECUTION_ENABLED is OFF — flip server env + operator switch to true",
+      ? "ARX_LIVE_BROKER_EXECUTION_ENABLED is set and an operator armed live execution"
+      : "ARX_LIVE_BROKER_EXECUTION_ENABLED is OFF or no operator has armed live execution — both are needed",
+  });
+
+  // 1b. the platform venue, the stops and the broker's operator controls, as dispatch enforces them
+  const venue = await venueTradingVerdict({ userId, venue: "LIVE", ifMissing: "fail_closed" });
+  checks.push({
+    key: "live_venue_allows_entries",
+    ok: venue.allowed,
+    detail: venue.allowed ? "the live venue is open and nothing holds new live entries" : venue.reasons.join(" "),
   });
 
   // 2. armed + 3. kill switch
