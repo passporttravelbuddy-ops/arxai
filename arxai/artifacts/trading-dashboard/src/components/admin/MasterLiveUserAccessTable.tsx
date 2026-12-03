@@ -539,6 +539,18 @@ function FullLiveActivationModal({
         setMsg(res.message ?? res.error ?? "Activation failed.");
         return;
       }
+      // Approved is not armed: say so instead of closing as if it all worked.
+      if (!isBulk && res.forceArmed === false) {
+        setMsg(res.forceArmRefusal === "KILL_SWITCH_ENGAGED"
+          ? "Approved, but not armed: the trader's own kill switch is engaged. They must release it first."
+          : "Approved, but arming failed. Check the trader's state and try again.");
+        return;
+      }
+      const notArmed = Number(res.summary?.forceArmFailed ?? 0);
+      if (isBulk && notArmed > 0) {
+        setMsg(`${res.summary?.fullyActivated ?? 0} armed. ${notArmed} not armed (an engaged trader kill switch is never released here).`);
+        return;
+      }
       onDone();
     } catch {
       setMsg("Activation request failed.");
