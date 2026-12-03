@@ -333,6 +333,7 @@ export const INTEGRATION_LANE_TESTS: readonly IntegrationLaneTest[] = [
   { pkg: "@workspace/api-server", script: "test:trading-on-by-default" },
   { pkg: "@workspace/api-server", script: "test:platform-switches" },
   { pkg: "@workspace/api-server", script: "test:platform-stop-release" },
+  { pkg: "@workspace/api-server", script: "test:arming-keeps-trader-stop" },
   { pkg: "@workspace/api-server", script: "test:legacy-gates-action-aware" },
   { pkg: "@workspace/api-server", script: "test:shared-live-pause" },
   // Task #660 — Profit Mission Phase 1 route per-user isolation + no-secret-leak

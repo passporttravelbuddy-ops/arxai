@@ -900,9 +900,15 @@ router.post("/admin/cockpit/traders/:userId/full-activation", async (req, res) =
     if (maxLot == null || dailyLoss == null) {
       return res.status(409).json({ ok: false, message: "Trader caps (max lot / daily loss) are not set; cannot force-arm." });
     }
-    await adminForceArmLiveForUser({
+    const arm = await adminForceArmLiveForUser({
       userId, adminId: op.id, maxLotConfirmed: maxLot, dailyLossLimitConfirmed: dailyLoss, ip: req.ip ?? null,
     });
+    if (!arm.ok) {
+      return res.status(409).json({
+        ok: false, error: arm.reason,
+        message: "The trader's own kill switch is engaged, so they were not armed. The trader must release it first.",
+      });
+    }
     await writeCockpitAudit({
       operator: op, actionType: "COCKPIT_FULL_ACTIVATION", targetType: "trader", targetUserId: userId,
       afterState: { armed: true, maxLot, dailyLoss }, reason: parsed.data.reason, ip: req.ip ?? null,
