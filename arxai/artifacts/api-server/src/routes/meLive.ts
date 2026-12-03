@@ -33,7 +33,7 @@ import { tryConsumeToken } from "../lib/concurrency/rateLimit.js";
 import { userOneClickSettingsTable } from "@workspace/db";
 import { livePositionLedger, livePositionColumns } from "../lib/positions/ledger.js";
 import { selectLiveOpenPositions } from "../lib/positions/openPositions.js";
-import { getUserLiveSnapshotMarkerMs, getUserAccountConnection, listUserConnections } from "../lib/brokerHub/connections.js";
+import { getUserLiveSnapshotMarkers, getUserAccountConnection, listUserConnections } from "../lib/brokerHub/connections.js";
 import { accountFiguresOf, connectionAccountSnapshot } from "../lib/brokerHub/accountSnapshot.js";
 import { Router, type Request, type Response } from "express";
 import { and, eq } from "drizzle-orm";
@@ -516,12 +516,14 @@ router.get("/me/live/positions", requireUser, async (req, res) => {
   // Reliability is driven by the bridge's "complete sweep landed" marker
   // (last_positions_snapshot_at), stamped on EVERY ingest including an empty
   // book — NOT by the newest row timestamp (which would decay to unreliable on
-  // a flat broker and pin closed rows on screen). Max across the user's
-  // non-revoked, non-demo bridges so any live bridge counts.
-  const snapshotAtMs = await getUserLiveSnapshotMarkerMs(userId);
-  const snapshotReliable = isSnapshotReliable(snapshotAtMs, STALE_MS, now);
+  // a flat broker and pin closed rows on screen). Each row is judged by its own
+  // live bridge's marker: one account's sweep cannot hide another account's
+  // open position.
+  const markers = await getUserLiveSnapshotMarkers(userId);
+  const reliableFor = (r: { bridgeConnectionId: number }) =>
+    isSnapshotReliable(markers.forBridge(r.bridgeConnectionId), STALE_MS, now);
   const classifyOf = (r: (typeof allRows)[number]) =>
-    classifyRow(r.lastSyncedAt ? new Date(r.lastSyncedAt).getTime() : null, { windowMs: STALE_MS, now, snapshotReliable });
+    classifyRow(r.lastSyncedAt ? new Date(r.lastSyncedAt).getTime() : null, { windowMs: STALE_MS, now, snapshotReliable: reliableFor(r) });
 
   const rows = includeStale ? allRows : allRows.filter((r) => {
     if (r.closedAt) return false; // closed rows never shown in open view
@@ -569,8 +571,12 @@ router.get("/me/live/positions", requireUser, async (req, res) => {
   // recent complete push) but open positions exist, the open book may not match
   // the broker yet. Surface the required "waiting for broker confirmation" copy
   // rather than hiding the positions. READ-ONLY.
+  const listedOpen = rows.filter((r) => !r.closedAt);
+  const snapshotReliable = listedOpen.length > 0
+    ? listedOpen.every(reliableFor)
+    : isSnapshotReliable(markers.latestMs, STALE_MS, now);
   const snapshotWarning: string | null =
-    !snapshotReliable && rows.some((r) => !r.closedAt) ? POSITION_SYNC_INCOMPLETE_WARNING : null;
+    !snapshotReliable && listedOpen.length > 0 ? POSITION_SYNC_INCOMPLETE_WARNING : null;
 
   res.json({ items, count: items.length, snapshotWarning, snapshotReliable, notLiveReason: null, ...modeScopeEnvelope(scope), ...envelope() });
 });
@@ -1159,6 +1165,7 @@ router.get("/me/live/refresh-snapshot", requireUser, async (req, res) => {
   // Authoritative per-connection snapshot (owner decision 16): the figures the
   // EA delivered, all-null when never synced (never a default 0).
   const acct = accountFiguresOf(connectionAccountSnapshot(conn));
+  const markers = await getUserLiveSnapshotMarkers(userId);
 
   const snapshot = buildLiveAccountSnapshot({
     userId,
@@ -1169,12 +1176,11 @@ router.get("/me/live/refresh-snapshot", requireUser, async (req, res) => {
       floatingPl: r.floatingPl, stopLoss: r.stopLoss, takeProfit: r.takeProfit,
       closedAt: r.closedAt, reconcileState: r.reconcileState,
       lastSyncedAtMs: r.lastSyncedAt ? new Date(r.lastSyncedAt).getTime() : null,
+      bridgeConnectionId: r.bridgeConnectionId,
     })),
     quotes: undefined,
     account: acct,
-    lastPositionsSnapshotAtMs: conn?.lastPositionsSnapshotAt
-      ? new Date(conn.lastPositionsSnapshotAt).getTime()
-      : null,
+    snapshotMarkerForBridge: markers.forBridge,
     now,
   });
 
@@ -1315,6 +1321,7 @@ router.get("/me/live/account-stream", requireUser, async (req, res) => {
       // The authoritative per-connection snapshot (owner decision 16) applies
       // exactly that rule.
       const acct = accountFiguresOf(connectionAccountSnapshot(conn));
+      const markers = await getUserLiveSnapshotMarkers(userId);
       const snapshot = buildLiveAccountSnapshot({
         userId,
         accountMode: "LIVE_SHARED",
@@ -1324,6 +1331,7 @@ router.get("/me/live/account-stream", requireUser, async (req, res) => {
           floatingPl: r.floatingPl, stopLoss: r.stopLoss, takeProfit: r.takeProfit,
           closedAt: r.closedAt, reconcileState: r.reconcileState,
           lastSyncedAtMs: r.lastSyncedAt ? new Date(r.lastSyncedAt).getTime() : null,
+      bridgeConnectionId: r.bridgeConnectionId,
         })),
         // No EA quote push yet → no fresh quotes supplied → P/L falls back to the
         // broker floating P/L from the last snapshot, labelled by its real age.
@@ -1335,9 +1343,7 @@ router.get("/me/live/account-stream", requireUser, async (req, res) => {
         // Bridge's last complete positions snapshot — used by the adapter to
         // classify broker-confirmed-absent rows for display exclusion. The
         // select-all query already fetches this column; access it directly.
-        lastPositionsSnapshotAtMs: conn?.lastPositionsSnapshotAt
-          ? new Date(conn.lastPositionsSnapshotAt).getTime()
-          : null,
+        snapshotMarkerForBridge: markers.forBridge,
         now: Date.now(),
       });
       const partsOn = await fetchInvestorBalanceParts(userId);
