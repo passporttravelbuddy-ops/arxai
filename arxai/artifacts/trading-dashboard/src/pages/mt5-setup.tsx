@@ -1202,11 +1202,11 @@ function DemoExecutionTestPanelCard() {
     void refresh();
   }
 
-  async function closePosition(positionTicket: string) {
+  async function closePosition(positionTicket: string, symbol: string, side: string, volume: number) {
     setBusy(true);
     const r = await jpost<{ command?: DemoCommandRow; reason?: string; error?: string }>(
       "/api/me/demo-commands",
-      { commandType: "CLOSE_POSITION", payload: { positionTicket } },
+      { commandType: "CLOSE_POSITION", payload: { positionTicket, ticket: positionTicket, symbol, side, volume } },
     );
     setBusy(false);
     if (r.ok && r.data?.command) {
@@ -1398,7 +1398,8 @@ function DemoExecutionTestPanelCard() {
                     const p = (c.payload ?? {}) as Record<string, unknown>;
                     const sym = String(p.symbol ?? "");
                     const sd = String(p.side ?? "");
-                    const vol = p.volume == null ? "" : String(p.volume);
+                    const size = p.lotSize ?? p.volume;
+                    const vol = size == null ? "" : String(size);
                     const tkt = c.brokerTicket ?? c.brokerOrderId ?? "";
                     const fill =
                       c.fillPrice != null
@@ -1419,11 +1420,11 @@ function DemoExecutionTestPanelCard() {
                         <td className="py-1 pr-2 font-mono text-[10px]">{fill}</td>
                         <td className="py-1 pr-2 text-warning text-[10px]" title={bestReason(c)}>{bestReason(c)}</td>
                         <td className="py-1 pr-2">
-                          {isFilled && tkt ? (
+                          {isFilled && tkt && Number(c.fillVolume) > 0 ? (
                             <Button
                               size="sm"
                               variant="outline"
-                              onClick={() => void closePosition(tkt)}
+                              onClick={() => void closePosition(tkt, sym, sd, Number(c.fillVolume))}
                               disabled={busy}
                               data-testid={`button-tp-close-${c.id}`}
                             >

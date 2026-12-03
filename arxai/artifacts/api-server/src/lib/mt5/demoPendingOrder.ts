@@ -109,3 +109,14 @@ export function demoPendingFields(p: {
     ...(pos(p.expirationEpoch) != null ? { expirationEpoch: Math.floor(p.expirationEpoch!) } : {}),
   };
 }
+
+/**
+ * A placed demo pending order whose own expiration has passed: the broker has
+ * removed it, so it is neither listed as resting nor counted as pending
+ * exposure (the live list applies the same rule). The row keeps PLACED_DEMO, so
+ * a fill the next position snapshot reports is still recorded.
+ */
+export function demoPendingExpired(payload: unknown, nowMs: number = Date.now()): boolean {
+  const exp = pos((payload as Record<string, unknown> | null | undefined)?.["expirationEpoch"]);
+  return exp != null && exp * 1000 <= nowMs;
+}

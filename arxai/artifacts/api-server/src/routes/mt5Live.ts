@@ -121,13 +121,15 @@ router.post("/mt5/live-commands-poll", bridgeAuthPerUserOnly, async (req: AugReq
             const v = p?.["referencePrice"];
             return typeof v === "number" && v > 0 ? v : null;
           })(),
-          payload: c.payload,
           accountLogin: c.accountLogin,
           brokerServer: c.brokerServer,
           ttlSeconds: c.ttlSeconds,
           expiresAt: c.expiresAt,
           serverTimestamp: c.serverTimestamp,
           secondsUntilExpiry,
+          // Last: the EA takes the first match of a field name, so nothing in
+          // the stored payload can stand in for a command field above.
+          payload: c.payload,
     },
     ...LIVE_SAFETY_ENVELOPE,
   });
