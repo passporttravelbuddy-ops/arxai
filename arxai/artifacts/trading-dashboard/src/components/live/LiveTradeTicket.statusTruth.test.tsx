@@ -57,4 +57,14 @@ describe("LiveTradeTicket status truth", () => {
     expect(deriveStatus({ ...base, accessError: false }).label).toBe("ACCOUNT NOT APPROVED");
     expect(deriveStatus(base).label).toBe("ACCOUNT NOT APPROVED");
   });
+
+  it("LIVE READY needs a reported, clear entry hold; a held platform is LIVE PAUSED", () => {
+    const ready = { accessLoaded: true, canTrade: true, armingLoaded: true, armed: true, killSwitch: false,
+      liveOneClickEnabled: true, serverLiveExecutionEnabled: true };
+    expect(deriveStatus({ ...ready, entriesHeld: false }).label).toBe("LIVE READY");
+    expect(deriveStatus({ ...ready, entriesHeld: true }).label).toBe("LIVE PAUSED");
+    expect(deriveStatus(ready).label).toBe("STATUS UNKNOWN");
+    // The effective switch off (server env on, no operator arm) is never LIVE READY.
+    expect(deriveStatus({ ...ready, entriesHeld: false, serverLiveExecutionEnabled: false }).label).toBe("READY TO ARM");
+  });
 });
