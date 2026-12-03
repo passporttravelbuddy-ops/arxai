@@ -16,7 +16,7 @@ function state(c: Partial<State["panelC_operatorAccess"]>): State {
     panelB_masterLiveGates: {
       masterSwitchEnabled: true, platformMode: "LIVE", liveEnabled: true,
       sharedLiveTradingEnabled: true, masterBridgeLiveEnabled: true,
-      accountRoutingMode: "SHARED_MASTER_MT5", emergencyKillSwitch: false,
+      accountRoutingMode: "SHARED_MASTER_MT5", emergencyKillSwitch: false, platformStopEngaged: false,
       killSwitchEngagedAt: null, killSwitchReason: null, queueDepth: 0, currentOpenExposureLots: 0,
     },
     panelC_operatorAccess: {
@@ -71,5 +71,13 @@ describe("live-test readiness gate checklist", () => {
     const off = state({ requireStopLoss: false, requireTakeProfit: false });
     expect(row(off, "Stop loss required")?.pass).toBe(false);
     expect(row(off, "Take profit required")?.pass).toBe(false);
+  });
+
+  it("the kill-switch row fails on either install-wide stop", () => {
+    const s = state({});
+    expect(row(s, "Kill switch released")?.pass).toBe(true);
+    // The safety-core kill switch alone: the emergency stop itself is released.
+    s.panelB_masterLiveGates.platformStopEngaged = true;
+    expect(row(s, "Kill switch released")?.pass).toBe(false);
   });
 });

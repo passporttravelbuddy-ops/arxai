@@ -309,11 +309,13 @@ export async function venueTradingVerdict(args: {
   virtualAccountId?: number | null;
   opensNewRisk?: boolean;
   readBrokerControls?: () => Promise<BrokerOperatorControls>;
+  /** "fail_closed" for a user-facing GET that must not write; default "seed". */
+  ifMissing?: "seed" | "fail_closed";
 }): Promise<VenueTradingVerdict> {
   const opensNewRisk = args.opensNewRisk ?? true;
   const broker = args.venue !== "PAPER";
   const [sw, halt, controls] = await Promise.all([
-    broker ? readPlatformSwitches({ ifMissing: "seed" }) : Promise.resolve(null),
+    broker ? readPlatformSwitches({ ifMissing: args.ifMissing ?? "seed" }) : Promise.resolve(null),
     loadTradingHalt(args).catch((): TradingHalt => ({ engaged: true, sources: [], reason: null })),
     broker
       ? (args.readBrokerControls ?? readBrokerOperatorControls)()

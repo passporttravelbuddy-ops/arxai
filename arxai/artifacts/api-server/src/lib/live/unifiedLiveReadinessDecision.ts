@@ -19,6 +19,7 @@
 
 import type { ProductRole } from "../auth/productRole.js";
 import type { PlatformStopSource } from "../safety/platformSwitches.js";
+import type { BrokerControlBlock } from "../safety/tradingHalt.js";
 
 export type LiveReadinessBlockerCode =
   | "INVESTOR_NOT_ALLOWED"
@@ -31,6 +32,8 @@ export type LiveReadinessBlockerCode =
   | "KILL_SWITCH_ENGAGED"
   | "EMERGENCY_STOP_ACTIVE"
   | "SAFETY_CORE_KILL_SWITCH_ENGAGED"
+  | "LIVE_VENUE_CLOSED"
+  | "BROKER_CONTROLS_HOLD"
   | "RISK_PROFILE_INCOMPLETE"
   | "NO_LIVE_ALLOCATION"
   | "BRIDGE_HEARTBEAT_STALE"
@@ -56,6 +59,8 @@ const BLOCKER_COPY: Record<LiveReadinessBlockerCode, { message: string; category
   KILL_SWITCH_ENGAGED: { message: "Live trading is halted by the kill switch. Reset it before arming again.", category: "ACCOUNT" },
   EMERGENCY_STOP_ACTIVE: { message: "Live trading is paused platform-wide by the emergency stop.", category: "ACCOUNT" },
   SAFETY_CORE_KILL_SWITCH_ENGAGED: { message: "Live trading is paused platform-wide by the safety kill switch.", category: "ACCOUNT" },
+  LIVE_VENUE_CLOSED: { message: "The live venue is switched off by the admin. No new live positions can be opened.", category: "ACCOUNT" },
+  BROKER_CONTROLS_HOLD: { message: "New live positions are held by the broker's operator controls.", category: "BRIDGE" },
   RISK_PROFILE_INCOMPLETE: { message: "Complete your risk settings (max lot, daily loss limit, symbols) to continue.", category: "ACCOUNT" },
   NO_LIVE_ALLOCATION: { message: "No live allocation is available to trade. Contact your operator.", category: "BRIDGE" },
   BRIDGE_HEARTBEAT_STALE: { message: "The live bridge heartbeat is stale — the broker terminal is not reporting.", category: "BRIDGE" },
@@ -86,6 +91,10 @@ export interface UnifiedLiveReadinessInput {
    * per-source emergencyKillSwitch is derived from this.
    */
   platformStopSources: PlatformStopSource[];
+  /** The admin's LIVE venue switch. */
+  liveVenueOpen: boolean;
+  /** Broker operator controls that refuse a new live position at dispatch. */
+  brokerControlBlocks: BrokerControlBlock[];
   riskProfileReady: boolean;
 
   // ---- Bridge ----
@@ -165,6 +174,8 @@ export function decideUnifiedLiveReadiness(
     if (input.killSwitchEngaged) blockers.push(blocker("KILL_SWITCH_ENGAGED"));
     if (emergencyStop) blockers.push(blocker("EMERGENCY_STOP_ACTIVE"));
     if (safetyCoreStop) blockers.push(blocker("SAFETY_CORE_KILL_SWITCH_ENGAGED"));
+    if (!input.liveVenueOpen) blockers.push(blocker("LIVE_VENUE_CLOSED"));
+    if (input.brokerControlBlocks.length > 0) blockers.push(blocker("BROKER_CONTROLS_HOLD"));
     if (!input.riskProfileReady) blockers.push(blocker("RISK_PROFILE_INCOMPLETE"));
 
     // ---- BRIDGE / allocation / heartbeat ----

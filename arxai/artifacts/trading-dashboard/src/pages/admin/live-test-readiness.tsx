@@ -41,6 +41,8 @@ export type State = {
     sharedLiveTradingEnabled: boolean; masterBridgeLiveEnabled: boolean;
     accountRoutingMode: string; emergencyKillSwitch: boolean;
     killSwitchEngagedAt: string | null; killSwitchReason: string | null;
+    /** Either install-wide stop (emergency stop or safety-core kill switch). */
+    platformStopEngaged: boolean;
     queueDepth: number; currentOpenExposureLots: number;
   };
   panelC_operatorAccess: {
@@ -127,7 +129,7 @@ export function buildGateChecklist(state: State, pre: Preflight | null): GateChe
     { label: "Platform mode: LIVE",           pass: B.platformMode === "LIVE",              blocker: "Platform is not in LIVE mode" },
     { label: "Shared bridge live enabled",    pass: B.sharedLiveTradingEnabled,             blocker: "Shared live trading is off" },
     { label: "Master switch enabled",         pass: B.masterSwitchEnabled,                  blocker: "Broker execution master switch is off" },
-    { label: "Kill switch released",          pass: B.emergencyKillSwitch === false,        blocker: "Kill switch is engaged — release it first" },
+    { label: "Kill switch released",          pass: B.platformStopEngaged === false,        blocker: "Kill switch is engaged — release it first" },
     { label: "arx_live_commands = 0",         pass: B.queueDepth === 0,                     blocker: "There are pending live commands in the queue" },
     { label: "OWNER live approved",           pass: C.approvedForMasterLive,                blocker: "OWNER is not approved for live trading" },
     { label: "Risk disclosure accepted",      pass: !!C.riskDisclosureAcceptedAt,           blocker: "Risk disclosure has not been accepted" },
