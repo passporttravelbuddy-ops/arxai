@@ -400,6 +400,25 @@ export async function listArmingFlags(): Promise<Array<{ userId: number; isArmed
   return db.select({ userId: arxLiveArmingTable.userId, isArmed: arxLiveArmingTable.isArmed }).from(arxLiveArmingTable);
 }
 
+/**
+ * Write the arming row, unless the trader's own kill switch is engaged.
+ * Arming never releases a stop (docs/ARCHITECTURE_MAP.md, Platform Safety):
+ * the trader releases it first, with releaseKillSwitchForUser. One statement,
+ * so a stop engaged while the checks were running still wins.
+ */
+async function writeArmingUnlessStopped(
+  values: Omit<typeof arxLiveArmingTable.$inferInsert, "killSwitchEngaged">,
+): Promise<boolean> {
+  const rows = await db.insert(arxLiveArmingTable).values(values)
+    .onConflictDoUpdate({
+      target: arxLiveArmingTable.userId,
+      set: values,
+      setWhere: eq(arxLiveArmingTable.killSwitchEngaged, false),
+    })
+    .returning({ id: arxLiveArmingTable.id });
+  return rows.length > 0;
+}
+
 export async function armLiveForUser(input: LiveArmingInput & { ip?: string }) {
   const gate = await evaluateLiveArmingGate(input);
   if (!gate.allPassed) {
@@ -412,7 +431,6 @@ export async function armLiveForUser(input: LiveArmingInput & { ip?: string }) {
     });
     return { ok: false as const, gate, reason: "GATE_FAILED" as const };
   }
-  const existing = await getMyArming(input.userId);
   const hash = createHash("sha256").update(input.confirmationPhrase).digest("hex");
   const values = {
     userId: input.userId,
@@ -429,15 +447,19 @@ export async function armLiveForUser(input: LiveArmingInput & { ip?: string }) {
     maxLotConfirmed: input.maxLotConfirmed,
     dailyLossLimitConfirmed: input.dailyLossLimitConfirmed,
     killSwitchAcknowledged: input.killSwitchAcknowledged,
-    killSwitchEngaged: false,
     lastReadinessCheckAt: new Date(),
     lastReadinessSnapshot: gate as unknown as Record<string, unknown>,
     updatedAt: new Date(),
   };
-  if (existing) {
-    await db.update(arxLiveArmingTable).set(values).where(eq(arxLiveArmingTable.userId, input.userId));
-  } else {
-    await db.insert(arxLiveArmingTable).values(values);
+  if (!(await writeArmingUnlessStopped(values))) {
+    await audit({
+      eventType: "ARM_FAILURE",
+      severity: "WARNING",
+      userId: input.userId,
+      message: "Live arming refused: your kill switch is engaged. Release it first.",
+      metadata: { failed: ["KILL_SWITCH_ENGAGED"] },
+    });
+    return { ok: false as const, gate, reason: "KILL_SWITCH_ENGAGED" as const };
   }
   await audit({
     eventType: "ARM_SUCCESS", severity: "HIGH",
@@ -489,6 +511,9 @@ export async function armLiveForUser(input: LiveArmingInput & { ip?: string }) {
  *   - a readiness snapshot that records this as an admin bypass, NOT a passed
  *     15-check gate.
  *
+ * It refuses (`KILL_SWITCH_ENGAGED`, nothing written) while the trader's own
+ * kill switch is engaged: an admin never releases it by activating.
+ *
  * SAFETY: this is a precondition convenience only. It does NOT contact the EA,
  * insert into `arx_live_commands`, or weaken any dispatch gate. Every live
  * dispatch still re-checks heartbeat, EA version, account type, kill switch,
@@ -525,16 +550,18 @@ export async function adminForceArmLiveForUser(args: {
     maxLotConfirmed: args.maxLotConfirmed,
     dailyLossLimitConfirmed: args.dailyLossLimitConfirmed,
     killSwitchAcknowledged: true,
-    killSwitchEngaged: false,
     lastReadinessCheckAt: now,
     lastReadinessSnapshot: snapshot,
     updatedAt: now,
   };
-  const existing = await getMyArming(args.userId);
-  if (existing) {
-    await db.update(arxLiveArmingTable).set(values).where(eq(arxLiveArmingTable.userId, args.userId));
-  } else {
-    await db.insert(arxLiveArmingTable).values(values);
+  if (!(await writeArmingUnlessStopped(values))) {
+    await audit({
+      eventType: "ARM_FAILURE", severity: "WARNING",
+      userId: args.userId,
+      message: `Admin ${args.adminId} could not arm live: the trader's own kill switch is engaged. Only the trader releases it.`,
+      metadata: { adminBypass: true, adminId: args.adminId, failed: ["KILL_SWITCH_ENGAGED"] },
+    });
+    return { ok: false as const, reason: "KILL_SWITCH_ENGAGED" as const };
   }
   await audit({
     eventType: "ARM_SUCCESS", severity: "HIGH",
