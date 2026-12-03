@@ -273,6 +273,11 @@ const EXECUTION_NEGATED = /\b(?:nothing|none|neither|nor|not|never|no|cannot|can
 // In "whether it is pending, executed, rejected ...", a bare status after a
 // comma remains an inquiry. A new subject or auxiliary is a separate assertion.
 const STATUS_ENUMERATION = /\bwhether\s+(?:it(?:['’]s|\s+is)|the\s+(?:order|trade)\s+is)\s+(?:still\s+)?(?:pending|queued|awaiting confirmation|rejected|failed|cancelled|canceled|expired)(?:,\s*(?:pending|queued|rejected|failed|cancelled|canceled|expired))*[,]\s*$/i;
+// In "I'll tell you the fill price, slippage, lot filled, and whether it
+// executed", "lot filled" names a field Eleanor offers to report, not a result.
+// Needs the offer verb, only bare field names before it and no figure.
+const OFFERED_FILL_FIELD = /\bI(?:['’]ll|\s+(?:will|can|could))\s+(?:tell|show|give)\s+you\s+the\s+(?:(?:fill price|slippage|lot size|fill time|execution time|status),\s*)+(?:the\s+)?lots?\s+$/i;
+const OFFERED_FILL_FIELD_END = /^\s*(?:,?\s*and\s+whether\b|[.?!]?\s*$)/i;
 
 /** Explicit identities, including FX pairs absent from this turn's evidence. */
 function namedSymbols(text: string, idx: EvidenceIndex): string[] {
@@ -598,6 +603,7 @@ export function checkSegment(seg: Segment, idx: EvidenceIndex): { claims: Claim[
       EXECUTION_CONTEXT.test(prior);
     if ((!EXECUTION_CONTEXT.test(clause) && !inheritedContext) || EXECUTION_NEGATED.test(clause)) continue;
     if (/^\s*(?:executed|filled|placed)\s*$/i.test(clause) && STATUS_ENUMERATION.test(before)) continue;
+    if (/^filled$/i.test(m[0]) && OFFERED_FILL_FIELD.test(before) && OFFERED_FILL_FIELD_END.test(raw.slice(m.index + m[0].length))) continue;
     // A bare coordinated verb shares the preceding auxiliary: "will be
     // executed and filled", "was not executed and filled". An explicit new
     // auxiliary ("and was filled") makes a separate affirmative claim.
