@@ -78,6 +78,8 @@ type ArmingResp = {
   // every dispatch is refused with LIVE_BLOCKED:LIVE_BROKER_EXECUTION_DISABLED
   // regardless of any other state.
   liveBrokerExecutionEnabled?: boolean;
+  // Whether a stop, a closed live venue or a broker operator control holds new live entries.
+  liveEntryHold?: { held: boolean; reasons: string[] };
 };
 
 type StatusBadge =
@@ -85,6 +87,7 @@ type StatusBadge =
   | { label: "LIVE DISABLED"; tone: "warn" }
   | { label: "READY TO ARM"; tone: "warn" }
   | { label: "KILL SWITCH ACTIVE"; tone: "danger" }
+  | { label: "LIVE PAUSED"; tone: "danger" }
   | { label: "ACCOUNT NOT APPROVED"; tone: "danger" }
   | { label: "ACCESS NOT CHECKED"; tone: "muted" }
   | { label: "STATUS UNKNOWN"; tone: "muted" }
@@ -112,6 +115,8 @@ export function deriveStatus(args: {
   killSwitch: boolean;
   liveOneClickEnabled: boolean;
   serverLiveExecutionEnabled: boolean;
+  /** liveEntryHold.held from the arming read; undefined = not reported, so never "LIVE READY". */
+  entriesHeld?: boolean;
   /** False when the arming read failed: arming / kill switch are unknown. Defaults to true. */
   armingKnown?: boolean;
   /** False when the server master switch was not reported. Defaults to true. */
@@ -126,10 +131,12 @@ export function deriveStatus(args: {
   // "READY TO ARM" (a known state). Submit stays disabled either way (armed=false).
   if (args.armingKnown === false || args.serverSwitchKnown === false) return { label: "STATUS UNKNOWN", tone: "muted" };
   if (args.killSwitch) return { label: "KILL SWITCH ACTIVE", tone: "danger" };
+  if (args.entriesHeld === true) return { label: "LIVE PAUSED", tone: "danger" };
   // Server master switch off OR user not armed yet → "READY TO ARM"
   // (matches the spec: serverLiveExecutionEnabled=false → READY TO ARM).
   if (!args.serverLiveExecutionEnabled || !args.armed) return { label: "READY TO ARM", tone: "warn" };
   if (!args.liveOneClickEnabled) return { label: "LIVE DISABLED", tone: "warn" };
+  if (args.entriesHeld !== false) return { label: "STATUS UNKNOWN", tone: "muted" };
   return { label: "LIVE READY", tone: "ok" };
 }
 
@@ -280,6 +287,7 @@ export function LiveTradeTicket({
     killSwitch,
     liveOneClickEnabled: !!oneClick.data?.liveOneClickEnabled,
     serverLiveExecutionEnabled: !!arming.data?.liveBrokerExecutionEnabled,
+    entriesHeld: arming.data?.liveEntryHold?.held,
   });
 
   const vol = Number(volume) || 0;

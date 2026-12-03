@@ -38,7 +38,6 @@ import {
   MIN_LIVE_EA_VERSION,
   LIVE_HEARTBEAT_MAX_AGE_SEC,
 } from "@workspace/domain/safety-contracts/livePhaseBDispatchGate";
-import { liveBrokerExecutionEnabled } from "../lib/live/phaseBConfig.js";
 import {
   ARX_LIVE_DEFAULT_ALLOWED_SYMBOLS,
   ARX_LIVE_DEFAULT_MAX_LOT_PER_MARKET,
@@ -176,7 +175,8 @@ async function loadMasterGates() {
     { where: sql`${livePositionColumns.closedAt} IS NULL` },
   );
   return {
-    masterSwitchEnabled: liveBrokerExecutionEnabled(),
+    // Dispatch gate 1: the server env AND the operator arm.
+    masterSwitchEnabled: sw.liveBrokerExecution.enabled,
     platformMode: sw.platformMode as string,
     liveEnabled: sw.venueEnabled.LIVE,
     sharedLiveTradingEnabled: s?.sharedLiveTradingEnabled ?? false,

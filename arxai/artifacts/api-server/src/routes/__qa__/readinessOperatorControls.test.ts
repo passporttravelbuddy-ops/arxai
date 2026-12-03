@@ -56,6 +56,7 @@ mock.module("../../lib/mt5/userMasterLiveAccessGate.js", {
 
 const summaryRouter = (await import("../meReadinessSummary.js")).default;
 const liveRouter = (await import("../meLiveReadiness.js")).default;
+const meLiveRouter = (await import("../meLive.js")).default;
 const { buildApprovedTraderLiveState } = await import("../../lib/live/approvedTraderLiveState.js");
 const { runPrecheck } = await import("../../lib/live/liveTestCycle.js");
 
@@ -156,4 +157,20 @@ test("a missing settings row is not seeded by these reads, and is held", async (
   assert.equal((await summary()).plainEnglish.liveBrokerExecutionPossible, false);
   assert.equal((await live()).execution.ready, false);
   assert.equal(fake.inserts.length, before);
+});
+
+test("the trade ticket's arming read reports the effective switch and the entry hold", async () => {
+  const arm = () => get(meLiveRouter, "/me/live/arming");
+  const open = await arm();
+  assert.equal(open.liveBrokerExecutionEnabled, true);
+  assert.deepEqual(open.liveEntryHold, { held: false, reasons: [] });
+  settings.liveBrokerExecutionArmed = false;
+  assert.equal((await arm()).liveBrokerExecutionEnabled, false, "server env on, no operator arm");
+  settings.liveBrokerExecutionArmed = true;
+  for (const hold of [() => { settings.emergencyKillSwitch = true; }, () => { core.on = true; }, () => { broker.maintenanceMode = true; }, () => { settings.liveEnabled = false; }]) {
+    hold();
+    const r = await arm();
+    assert.equal(r.liveEntryHold.held, true);
+    assert.ok(r.liveEntryHold.reasons.length > 0);
+  }
 });

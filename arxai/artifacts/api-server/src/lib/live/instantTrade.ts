@@ -36,7 +36,7 @@ import { loadAndEvaluateUserMasterLiveAccessGate } from "../mt5/userMasterLiveAc
 import { ARX_LOCK_NS, withTxAdvisoryLock } from "../concurrency/advisoryLock.js";
 import { tryConsumeToken, checkSymbolCooldown } from "../concurrency/rateLimit.js";
 import { draftTrade, confirmTrade, dispatchTrade } from "../tradeEngine/pipeline.js";
-import { liveBrokerExecutionEnabled } from "./phaseBConfig.js";
+import { resolveLiveBrokerExecutionEnabledAsync } from "./phaseBConfig.js";
 import { resolveBrokerSymbol } from "../mt5/symbolDirectory.js";
 import { recordManualAaciAdvisory } from "../aaci/manualAdvisory.js";
 import { MANAGEMENT_TARGET_SOURCE, ManagementTargetError, resolveManagementTarget,
@@ -561,7 +561,7 @@ async function executeOpen(args: {
     ip, ua,
     metadata: {
       intent, stage: stage.stage, commandId: (stage as { commandId?: string }).commandId ?? null,
-      noSlOverrideApplied: noSlOverride, serverLiveExecutionEnabled: liveBrokerExecutionEnabled(),
+      noSlOverrideApplied: noSlOverride, serverLiveExecutionEnabled: await resolveLiveBrokerExecutionEnabledAsync(),
       primaryReason: draftR?.primaryReason ?? draftR?.blockReason ?? draftR?.reason ?? null,
     },
   });
@@ -822,5 +822,5 @@ export async function validateInstant(args: {
     return { ok: false, httpStatus: 403, error: "MASTER_LIVE_USER_ACCESS_BLOCKED", primaryReason: access.primaryReason };
   }
   await audit("PASS");
-  return { ok: true, action: intent.action, detail: { validate: true, serverLiveExecutionEnabled: liveBrokerExecutionEnabled() } };
+  return { ok: true, action: intent.action, detail: { validate: true, serverLiveExecutionEnabled: await resolveLiveBrokerExecutionEnabledAsync() } };
 }
