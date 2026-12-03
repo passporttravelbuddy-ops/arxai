@@ -68,7 +68,9 @@ const POSITIONS_PAGE_SOURCE = "POSITIONS_PAGE";
 
 async function governedPositionFor(row: DemoPositionRow, userId: number): Promise<GovernedPosition | null> {
   if (row.userId !== userId || !row.brokerPositionId) return null;
-  return findGovernedPosition(userId, row.brokerPositionId, row.lotSize);
+  // The row names no venue: the entry must be the position on screen, and a
+  // ticket held on both a LIVE and a DEMO account is refused, never guessed.
+  return findGovernedPosition(userId, row.brokerPositionId, row.lotSize, { symbol: row.symbol, side: row.direction });
 }
 
 function notGoverned(res: import("express").Response, row: DemoPositionRow): void {
@@ -76,7 +78,7 @@ function notGoverned(res: import("express").Response, row: DemoPositionRow): voi
     error: "NOT_AN_ARX_GOVERNED_POSITION",
     message: row.userId == null
       ? "This row mirrors the shared broker feed; change it in the trading terminal."
-      : "ARX did not open this position, so it cannot change it; use your trading terminal.",
+      : "ARX cannot tie this row to one position it opened for you, so it cannot change it; use your trading terminal.",
   });
 }
 

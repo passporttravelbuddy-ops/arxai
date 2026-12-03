@@ -192,6 +192,37 @@ test("DEMO: a governed position's close is handed to the demo queue (its own gat
   assert.equal(mailbox.length, 0, "the pipeline never writes the legacy mailbox");
 });
 
+test("a ticket held on both venues: each mode finds its own position, and the ticket alone is refused", async () => {
+  const { findGovernedPosition } = await import("../../positions/governedOps.js");
+  const T = "qa-te-both";
+  await db.insert(mt5DemoCommandsTable).values({
+    commandId: "qa_te_both_demo", userId: u.a, bridgeConnectionId: 1, commandType: "PLACE_MARKET_ORDER",
+    payload: { symbol: SYMBOL, side: "BUY", lotSize: 0.1, stopLoss: 1.0951 }, status: "FILLED_DEMO",
+    safetyGateSnapshot: {}, brokerTicket: T, fillVolume: 0.1, filledAt: new Date(),
+  });
+  const liveRow = (over: Partial<typeof arxLiveCommandsTable.$inferInsert> = {}): typeof arxLiveCommandsTable.$inferInsert => ({
+    commandId: "qa_te_both_live", userId: u.a, bridgeConnectionId: 2, commandType: "PLACE_LIVE_MARKET_ORDER",
+    symbol: SYMBOL, side: "BUY", orderType: "MARKET_BUY", requestedVolume: 0.5, executedVolume: 0.5,
+    status: "LIVE_FILLED", brokerTicket: T, filledAt: new Date(), idempotencyKey: "qa-te-both", ...over,
+  } as typeof arxLiveCommandsTable.$inferInsert);
+  await db.insert(arxLiveCommandsTable).values(liveRow());
+  try {
+    assert.equal((await findGovernedPosition(u.a, T, null, { venue: "DEMO" }))?.venue, "DEMO");
+    assert.equal((await findGovernedPosition(u.a, T, null, { venue: "LIVE" }))?.venue, "LIVE");
+    assert.equal(await findGovernedPosition(u.a, T, null, { symbol: SYMBOL, side: "BUY" }), null, "ambiguous: refused, never the LIVE one");
+    const demo = await submitTrade({ mode: "DEMO", intent: "CLOSE", userId: u.a, target: { ticket: T }, sourcePage: "QA" });
+    assert.notEqual(demo.ok ? null : demo.reason, "POSITION_IS_LIVE", "a DEMO close reaches the demo position");
+    // A cancelled live entry that never filled is not a position.
+    await db.update(arxLiveCommandsTable).set({ status: "LIVE_CANCELLED", executedVolume: 0 }).where(eq(arxLiveCommandsTable.commandId, "qa_te_both_live"));
+    assert.equal((await findGovernedPosition(u.a, T, null, { symbol: SYMBOL, side: "BUY" }))?.venue, "DEMO");
+    const live = (await db.select().from(arxLiveCommandsTable).where(eq(arxLiveCommandsTable.userId, u.a))).filter((r) => r.commandType !== "PLACE_LIVE_MARKET_ORDER");
+    assert.equal(live.length, 0, "no live command was drafted");
+  } finally {
+    await db.delete(arxLiveCommandsTable).where(eq(arxLiveCommandsTable.commandId, "qa_te_both_live"));
+    await db.delete(mt5DemoCommandsTable).where(eq(mt5DemoCommandsTable.commandId, "qa_te_both_demo"));
+  }
+});
+
 test("an unknown mode is refused and writes nothing", async () => {
   const before = await db.select().from(paperOrdersTable).where(eq(paperOrdersTable.userId, u.a));
   const r = await submitTrade({ mode: "SIMULATED", intent: "CLOSE", userId: u.a, orderId: 1, sourcePage: "QA" } as unknown as TradeRequest);
