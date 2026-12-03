@@ -61,6 +61,8 @@ export interface LivePositionRow {
   closedAt: Date | string | null;
   reconcileState: string | null; // non-null ⇒ reconciled/excluded from open view
   lastSyncedAtMs: number | null;
+  /** The bridge that reported the row; see BuildSnapshotInput.snapshotMarkerForBridge. */
+  bridgeConnectionId?: number | null;
 }
 
 export interface QuoteInput {
@@ -166,6 +168,10 @@ export interface BuildSnapshotInput {
    *  or absent, the broker-absent pass is skipped and all closedAt=null rows
    *  without a reconcileState are kept visible (safe default). */
   lastPositionsSnapshotAtMs?: number | null;
+  /** The marker that speaks for one row's own bridge. When given it replaces
+   *  `lastPositionsSnapshotAtMs` for that row, so one account's sweep never
+   *  marks another account's position absent. */
+  snapshotMarkerForBridge?: (bridgeConnectionId: number | null | undefined) => number | null;
   now: number;
   liveMs?: number;
   freshMs?: number;
@@ -314,9 +320,9 @@ export function buildLiveAccountSnapshot(input: BuildSnapshotInput): LiveAccount
   // These rows are NOT mutated here — reconcileState stays null until the
   // broker-absence guardrail explicitly stamps them (ALERT_ONLY rule).
   const snapshotWindowMs = bands.delayedMs;
-  const snapshotReliable = input.lastPositionsSnapshotAtMs != null
-    ? isSnapshotReliable(input.lastPositionsSnapshotAtMs, snapshotWindowMs, input.now)
-    : false;
+  const markerFor = (r: LivePositionRow): number | null => input.snapshotMarkerForBridge
+    ? input.snapshotMarkerForBridge(r.bridgeConnectionId)
+    : input.lastPositionsSnapshotAtMs ?? null;
 
   const openRows: LivePositionRow[] = [];
   let brokerAbsentExcludedCount = 0;
@@ -324,7 +330,7 @@ export function buildLiveAccountSnapshot(input: BuildSnapshotInput): LiveAccount
     const { brokerConfirmedAbsent } = classifyRow(r.lastSyncedAtMs, {
       windowMs: snapshotWindowMs,
       now: input.now,
-      snapshotReliable,
+      snapshotReliable: isSnapshotReliable(markerFor(r), snapshotWindowMs, input.now),
     });
     if (brokerConfirmedAbsent) {
       brokerAbsentExcludedCount++;
