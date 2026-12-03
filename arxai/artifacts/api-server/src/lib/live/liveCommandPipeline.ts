@@ -25,6 +25,8 @@ import { getConnection, listUserConnections } from "../brokerHub/connections.js"
 import { heartbeatAgeSecondsFrom } from "../brokerHub/freshness.js";
 import { brokerAbsenceAutoReconcilePolicy } from "./brokerAbsencePolicy.js";
 import { connectionsForOpsTarget, type OpsTargetAccount } from "./opsTargetAccount.js";
+import { commandActsOnPosition, sameBrokerAccountRef, targetPositionFrom, type BrokerAccountRef, type TargetPositionV1 } from "../positions/ticketAccount.js";
+import { findLivePositionByTicket, readLiveRowsByTicket } from "../positions/livePositionByTicket.js";
 import { randomUUID } from "node:crypto";
 import { resultReceiptScheduler, ResultReceiptCapacityError } from "./resultReceiptScheduler.js";
 import { atiDispatchAdmission } from "../selfTrade/atiStrategyOrigin.js";
@@ -270,20 +272,26 @@ export function isLiveCommandStale(expiresAt: Date | null, now: Date = new Date(
  * one the broker already executed.
  */
 export function findGhostClosedPositionIds(
-  openPositions: { id: number; brokerTicket: string }[],
-  filledCloseCommands: { brokerTicket?: string | null; payload?: Record<string, unknown> | null }[],
+  openPositions: ({ id: number; brokerTicket: string } & Partial<BrokerAccountRef>)[],
+  filledCloseCommands: ({ brokerTicket?: string | null; payload?: Record<string, unknown> | null } & Partial<BrokerAccountRef>)[],
 ): number[] {
-  const closedTickets = new Set<string>();
+  const accountOf = (r: Partial<BrokerAccountRef>): BrokerAccountRef => ({
+    bridgeConnectionId: r.bridgeConnectionId ?? null, accountLogin: r.accountLogin ?? null, brokerServer: r.brokerServer ?? null });
+  const held = new Map<string, number>();
+  for (const p of openPositions) held.set(p.brokerTicket, (held.get(p.brokerTicket) ?? 0) + 1);
+  const closed = new Set<number>();
   for (const c of filledCloseCommands) {
     // Projected bound commands must never degrade into this legacy matcher.
     if (c.payload?.managementTargetV1 != null || c.payload?.agentOwnership != null || c.payload?.selfTradeSymbolBinding != null) continue;
     const pt = (c.payload ?? null)?.["brokerTicket"];
-    if (typeof pt === "string" && pt) closedTickets.add(pt);
-    if (typeof c.brokerTicket === "string" && c.brokerTicket) closedTickets.add(c.brokerTicket);
+    const tickets = new Set([pt, c.brokerTicket].filter((t): t is string => typeof t === "string" && t !== ""));
+    for (const p of openPositions) {
+      if (!tickets.has(p.brokerTicket)) continue;
+      // Another account's position with the same ticket is not this close's target.
+      if (commandActsOnPosition({ ...accountOf(c), payload: c.payload }, { ...accountOf(p), id: p.id }, held.get(p.brokerTicket) === 1)) closed.add(p.id);
+    }
   }
-  return openPositions
-    .filter((r) => typeof r.brokerTicket === "string" && closedTickets.has(r.brokerTicket))
-    .map((r) => r.id);
+  return openPositions.filter((r) => closed.has(r.id)).map((r) => r.id);
 }
 
 /** The broker account holding what this command acts on (null = not an operation on an existing one, or unknown). */
@@ -303,12 +311,11 @@ async function loadOpsTargetAccount(row: ArxLiveCommand): Promise<OpsTargetAccou
   if (row.commandType !== "CLOSE_LIVE_POSITION" && row.commandType !== "MODIFY_LIVE_SLTP") return null;
   const ticket = payload["brokerTicket"];
   if (typeof ticket !== "string" || !ticket) return null;
-  const [position] = await livePositionLedger.select({
-    bridgeConnectionId: livePositionColumns.bridgeConnectionId,
-    accountLogin: livePositionColumns.accountLogin,
-    brokerServer: livePositionColumns.brokerServer,
-  }, { where: and(eq(livePositionColumns.userId, row.userId), eq(livePositionColumns.brokerTicket, ticket)), limit: 1 });
-  return position ?? null;
+  const choice = await findLivePositionByTicket({ userId: row.userId, ticket, positionRowId: targetPositionFrom(payload)?.positionRowId });
+  // Nothing signed and two accounts hold the ticket: match no connection, so the
+  // operation is refused rather than sent to whichever terminal is fresher.
+  if (!choice.ok) return { bridgeConnectionId: -1, accountLogin: null, brokerServer: null };
+  return choice.row ?? targetPositionFrom(payload);
 }
 
 /** Exact target for automatic management; the ordinary manual read is unchanged. */
@@ -316,10 +323,9 @@ export async function readLiveModifyRiskPosition(row: ArxLiveCommand) {
   if (isAgentManagementCommand(row)) return readBoundManagementRiskPosition(row);
   const ticket = (row.payload as Record<string, unknown> | null)?.["brokerTicket"];
   if (typeof ticket !== "string" || !ticket) return null;
-  const [p] = await livePositionLedger.select(
-    { entryPrice: livePositionColumns.entryPrice, stopLoss: livePositionColumns.stopLoss },
-    { where: and(eq(livePositionColumns.userId, row.userId), eq(livePositionColumns.brokerTicket, ticket)), limit: 1 },
-  );
+  const choice = await findLivePositionByTicket({ userId: row.userId, ticket, positionRowId: targetPositionFrom(row.payload)?.positionRowId });
+  if (!choice.ok) return null;
+  const p = choice.row;
   return p ? { entryPrice: Number(p.entryPrice), stopLoss: p.stopLoss != null ? Number(p.stopLoss) : null } : null;
 }
 
@@ -378,16 +384,15 @@ export async function reconcileManualResultPosition(
   if (!ticket || isAgentManagementCommand(command))
     return { closedRows: [], heldReason: "MANUAL_CLOSE_IDENTITY_UNAVAILABLE" };
   return db.transaction(async (tx) => {
-    const [position] = await livePositionLedger.readForUpdate(
-      {
-        where: and(
-          eq(livePositionColumns.userId, command.userId),
-          eq(livePositionColumns.brokerTicket, ticket),
-        ),
-        limit: 1,
-      },
-      tx,
-    );
+    // The signed basis (then the signed target) names the row; a ticket held on
+    // two accounts with neither is held, never applied to one of them.
+    const basisRowId = (payload?.["manualClosePositionBasisV1"] as Record<string, unknown> | null | undefined)?.["positionRowId"];
+    const positionChoice = await findLivePositionByTicket({
+      userId: command.userId, ticket,
+      positionRowId: typeof basisRowId === "number" ? basisRowId : targetPositionFrom(payload)?.positionRowId,
+      account: command,
+    }, tx, true);
+    const position = positionChoice.ok ? positionChoice.row : null;
     const [current] = await tx
       .select()
       .from(arxLiveCommandsTable)
@@ -692,6 +697,9 @@ export async function reconcileGhostClosedPositions(userId: number, snapshotNow 
     {
       id: livePositionColumns.id,
       brokerTicket: livePositionColumns.brokerTicket,
+      bridgeConnectionId: livePositionColumns.bridgeConnectionId,
+      accountLogin: livePositionColumns.accountLogin,
+      brokerServer: livePositionColumns.brokerServer,
     },
     { userId, basis: "UNCLOSED" },
   );
@@ -723,9 +731,12 @@ export async function reconcileGhostClosedPositions(userId: number, snapshotNow 
         reconciledClosed += (await reconcileAbsenceConfirmedManualClose(command, snapshotNow)).closedRows.length;
     }
     const ghostIds = findGhostClosedPositionIds(
-      openRows.map((r) => ({ id: r.id, brokerTicket: r.brokerTicket ?? "" })),
+      openRows.map((r) => ({ ...r, brokerTicket: r.brokerTicket ?? "" })),
       filledCloses.filter((c) => !isAgentManagementCommand(c) && !receiptedManualIds.has(c.id)).map((c) => ({
         brokerTicket: c.brokerTicket,
+        bridgeConnectionId: c.bridgeConnectionId,
+        accountLogin: c.accountLogin,
+        brokerServer: c.brokerServer,
         payload: c.payload as Record<string, unknown> | null,
       })),
     );
@@ -2114,12 +2125,9 @@ async function createPendingControlDraft(input: LivePendingControlDraftInput): P
     )).limit(1);
     const positionTickets = new Set<string>();
     if (orig?.brokerTicket) {
-      const pos = await livePositionLedger.select(
-        { brokerTicket: livePositionColumns.brokerTicket },
-        { where: and(eq(livePositionColumns.userId, input.userId), eq(livePositionColumns.brokerTicket, orig.brokerTicket)), limit: 1 },
-        tx,
-      );
-      for (const p of pos) if (p.brokerTicket) positionTickets.add(String(p.brokerTicket));
+      const pos = await readLiveRowsByTicket({ userId: input.userId, ticket: orig.brokerTicket }, tx);
+      // A position on another account with this number is not this order's fill.
+      for (const p of pos) if (p.brokerTicket && sameBrokerAccountRef(p, orig) !== false) positionTickets.add(String(p.brokerTicket));
     }
     const check = checkPendingOrderControllable({
       row: orig ?? null, userId: input.userId, positionTickets, inFlightControlCount: inFlight.length,
@@ -2205,6 +2213,9 @@ export type LivePositionOpsDraftInput = {
   userId: number;
   commandType: "CLOSE_LIVE_POSITION" | "MODIFY_LIVE_SLTP";
   brokerTicket: string;
+  /** The stored position row the caller acts on. Without it the ticket must name
+   *  one position; a ticket held on two accounts is refused. Server-resolved. */
+  positionRowId?: number | null;
   symbol: string;
   side: "BUY" | "SELL";
   volume: number;
@@ -2244,6 +2255,17 @@ async function createPositionOpsDraft(input: LivePositionOpsDraftInput): Promise
     try { assertManagementGeometry(target, input); }
     catch (error) { if (error instanceof ManagementTargetError) return { ok: false, reason: error.reason }; throw error; }
   }
+  let targetPosition: TargetPositionV1 | null = null;
+  if (!target) {
+    const choice = await findLivePositionByTicket({ userId: input.userId, ticket: input.brokerTicket, positionRowId: input.positionRowId });
+    if (!choice.ok) return { ok: false, reason: choice.reason };
+    if (!choice.row && input.positionRowId != null) return { ok: false, reason: "POSITION_NOT_FOUND" };
+    // Not in the ledger yet: protective dispatch stays available, unbound, as before.
+    if (choice.row) targetPosition = {
+      positionRowId: choice.row.id, bridgeConnectionId: choice.row.bridgeConnectionId,
+      accountLogin: choice.row.accountLogin, brokerServer: choice.row.brokerServer,
+    };
+  }
   const manualBridge = target ? null : (await listUserConnections(input.userId, { activeTokenOnly: true, order: "oldest", limit: 1 }))[0] ?? null;
 
   const ownership = await resolveOwnershipFields({
@@ -2260,6 +2282,7 @@ async function createPositionOpsDraft(input: LivePositionOpsDraftInput): Promise
         agentOwnership: (entry?.payload as Record<string, unknown> | null)?.agentOwnership,
         selfTradeSymbolBinding: (entry?.payload as Record<string, unknown> | null)?.selfTradeSymbolBinding } : {}),
       ...(manualBasis ? { manualClosePositionBasisV1: manualBasis } : {}),
+      ...(targetPosition ? { targetPositionV1: targetPosition } : {}),
       brokerTicket: input.brokerTicket,
       newStopLoss: input.newStopLoss ?? null,
       newTakeProfit: input.newTakeProfit ?? null,
@@ -2338,6 +2361,7 @@ async function createPositionOpsDraft(input: LivePositionOpsDraftInput): Promise
                 where: and(
                   eq(livePositionColumns.userId, input.userId),
                   eq(livePositionColumns.brokerTicket, input.brokerTicket),
+                  targetPosition ? eq(livePositionColumns.id, targetPosition.positionRowId) : undefined,
                 ),
                 limit: 2,
               },

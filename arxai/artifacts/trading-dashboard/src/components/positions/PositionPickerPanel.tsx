@@ -108,7 +108,8 @@ export function PositionPickerPanel() {
     setBusy(true);
     try {
       const r = await fetch(u(`/api/me/live/positions/${encodeURIComponent(pos.brokerTicket)}/close`), {
-        method: "POST", credentials: "include", headers: { "Content-Type": "application/json" }, body: "{}",
+        method: "POST", credentials: "include", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(pos.positionRowId != null ? { positionRowId: pos.positionRowId } : {}),
       });
       const j = await r.json().catch(() => ({}));
       if (!r.ok || (j as { ok?: boolean }).ok === false) {
@@ -131,6 +132,7 @@ export function PositionPickerPanel() {
       const body: Record<string, number | null> = {};
       if (sl.trim() !== "") body.newStopLoss = Number(sl);
       if (tp.trim() !== "") body.newTakeProfit = Number(tp);
+      if (pos.positionRowId != null) body.positionRowId = pos.positionRowId;
       const r = await fetch(u(`/api/me/live/positions/${encodeURIComponent(pos.brokerTicket)}/modify`), {
         method: "POST", credentials: "include", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
       });

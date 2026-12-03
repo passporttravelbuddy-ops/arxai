@@ -46,6 +46,7 @@
 // the wave-5 dispatch freshness pre-gate — this module does NOT touch
 // liveCommandPipeline.ts.
 
+import { sameBrokerAccountRef } from "../positions/ticketAccount.js";
 import { livePositionLedger, livePositionColumns } from "../positions/ledger.js";
 import { getConnection } from "../brokerHub/connections.js";
 import { and, eq, inArray, sql } from "drizzle-orm";
@@ -297,6 +298,9 @@ async function gatherEvidence(cmd: ArxLiveCommand): Promise<UnknownCommandEviden
         volume: livePositionColumns.volume,
         openedAt: livePositionColumns.openedAt,
         closedAt: livePositionColumns.closedAt,
+        bridgeConnectionId: livePositionColumns.bridgeConnectionId,
+        accountLogin: livePositionColumns.accountLogin,
+        brokerServer: livePositionColumns.brokerServer,
       },
       { where: eq(livePositionColumns.userId, cmd.userId) },
     );
@@ -308,6 +312,7 @@ async function gatherEvidence(cmd: ArxLiveCommand): Promise<UnknownCommandEviden
       volume: r.volume,
       openedAt: r.openedAt ?? null,
       closedAt: r.closedAt ?? null,
+      sameAccount: sameBrokerAccountRef(r, cmd) !== false,
     }));
   } catch (e) {
     evidenceComplete = false;

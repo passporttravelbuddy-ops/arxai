@@ -16,6 +16,8 @@
 //
 // Mount path: /api/me/live/*
 
+import { AMBIGUOUS_TICKET_DETAIL, positionRowIdFrom, targetPositionFrom } from "../lib/positions/ticketAccount.js";
+import { findLivePositionByTicket } from "../lib/positions/livePositionByTicket.js";
 import { createAccountSnapshotScheduler } from "../lib/live/accountSnapshotScheduler.js";
 import { createSseWriter } from "../lib/perf/sseWriter.js";
 import { classifyHeartbeatAgeMs, heartbeatAgeSecondsFrom, isHeartbeatAgeSecondsFresh } from "../lib/brokerHub/freshness.js";
@@ -588,16 +590,14 @@ router.post("/me/live/positions/:ticket/close", requireUser, async (req, res) =>
   if (!userId) { res.status(401).json({ error: "AUTH_REQUIRED" }); return; }
   const ticket = String(req.params.ticket ?? "");
   req.log.info({ action: "CLOSE_TRADE_REQUESTED", userId, ticket, scope: "live" }, "trade.close.requested");
-  const rows = await livePositionLedger.read({
-    where: and(eq(livePositionColumns.userId, userId), eq(livePositionColumns.brokerTicket, ticket)),
-    limit: 1,
-  });
-  const pos = rows[0];
+  const choice = await findLivePositionByTicket({ userId, ticket, positionRowId: positionRowIdFrom(req.body) });
+  if (!choice.ok) { res.status(409).json({ error: choice.reason, detail: AMBIGUOUS_TICKET_DETAIL, ...envelope() }); return; }
+  const pos = choice.row;
   if (!pos) { res.status(404).json({ error: "POSITION_NOT_FOUND" }); return; }
 
   const draft = await draftTrade({ mode: "LIVE", kind: "OPS" }, {
     userId, commandType: "CLOSE_LIVE_POSITION",
-    brokerTicket: ticket, symbol: pos.symbol, side: pos.side as "BUY" | "SELL",
+    brokerTicket: ticket, positionRowId: pos.id, symbol: pos.symbol, side: pos.side as "BUY" | "SELL",
     volume: Number(pos.volume), sourcePage: "LIVE_POSITIONS_CLOSE",
   });
   if (!draft.ok) {
@@ -656,7 +656,7 @@ router.post("/me/live/positions/close-all", requireUser, async (req, res) => {
       }
       const draft = await draftTrade({ mode: "LIVE", kind: "OPS" }, {
         userId, commandType: "CLOSE_LIVE_POSITION",
-        brokerTicket: ticket, symbol: pos.symbol, side: pos.side as "BUY" | "SELL",
+        brokerTicket: ticket, positionRowId: pos.id, symbol: pos.symbol, side: pos.side as "BUY" | "SELL",
         volume: Number(pos.volume), sourcePage: "LIVE_POSITIONS_CLOSE_ALL",
       });
       if (!draft.ok) {
@@ -692,16 +692,14 @@ router.post("/me/live/positions/:ticket/modify", requireUser, async (req, res) =
   if (newSL == null && newTP == null) {
     res.status(400).json({ error: "NO_CHANGES", detail: "Provide newStopLoss or newTakeProfit" }); return;
   }
-  const rows = await livePositionLedger.read({
-    where: and(eq(livePositionColumns.userId, userId), eq(livePositionColumns.brokerTicket, ticket)),
-    limit: 1,
-  });
-  const pos = rows[0];
+  const choice = await findLivePositionByTicket({ userId, ticket, positionRowId: positionRowIdFrom(req.body) });
+  if (!choice.ok) { res.status(409).json({ error: choice.reason, detail: AMBIGUOUS_TICKET_DETAIL, ...envelope() }); return; }
+  const pos = choice.row;
   if (!pos) { res.status(404).json({ error: "POSITION_NOT_FOUND" }); return; }
 
   const draft = await draftTrade({ mode: "LIVE", kind: "OPS" }, {
     userId, commandType: "MODIFY_LIVE_SLTP",
-    brokerTicket: ticket, symbol: pos.symbol, side: pos.side as "BUY" | "SELL",
+    brokerTicket: ticket, positionRowId: pos.id, symbol: pos.symbol, side: pos.side as "BUY" | "SELL",
     volume: Number(pos.volume), newStopLoss: newSL, newTakeProfit: newTP,
     sourcePage: "LIVE_POSITIONS_MODIFY",
   });
@@ -825,14 +823,11 @@ router.get("/me/live/command-status/:commandId", requireUser, async (req, res) =
       (typeof payload?.["brokerTicket"] === "string" ? String(payload["brokerTicket"]) : null);
     let positionClosedAt: Date | string | null = null;
     if (targetTicket) {
-      const posRows = await livePositionLedger.select(
-        { closedAt: livePositionColumns.closedAt },
-        {
-          where: and(eq(livePositionColumns.userId, userId), eq(livePositionColumns.brokerTicket, targetTicket)),
-          limit: 1,
-        },
-      );
-      positionClosedAt = posRows[0]?.closedAt ?? null;
+      // The position this close was signed for; an ambiguous ticket confirms nothing.
+      const closed = await findLivePositionByTicket({
+        userId, ticket: targetTicket, positionRowId: targetPositionFrom(payload)?.positionRowId, account: cmd,
+      });
+      positionClosedAt = closed.ok ? closed.row?.closedAt ?? null : null;
     }
     const verdict = resolveLiveCloseConfirmation({
       positionClosedAt,

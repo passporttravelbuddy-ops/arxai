@@ -321,7 +321,11 @@ export const arxLivePositionsTable = pgTable("arx_live_positions", {
   // (e.g. "absent across 3 reliable sweeps; first absent 2026-06-07T...").
   reconcileReason: text("reconcile_reason"),
 }, (t) => ({
-  userTicketUq: uniqueIndex("arx_live_positions_user_ticket_uq").on(t.userId, t.brokerTicket),
+  // A broker ticket is unique only within one trading account, so one trader
+  // may hold the same ticket on two accounts (migration 2026-12-03).
+  accountTicketUq: uniqueIndex("arx_live_positions_account_ticket_uq")
+    .on(t.userId, t.bridgeConnectionId, sql`coalesce(account_login, '')`, t.brokerTicket),
+  userTicketIdx: index("arx_live_positions_user_ticket_idx").on(t.userId, t.brokerTicket),
   userOpenIdx: index("arx_live_positions_user_open_idx").on(t.userId, t.closedAt),
 }));
 
