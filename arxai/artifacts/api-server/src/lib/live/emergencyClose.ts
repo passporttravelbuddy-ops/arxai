@@ -50,6 +50,7 @@ export interface EmergencyCloseSummary {
 }
 
 interface OpenPositionRow {
+  id: number;
   userId: number;
   brokerTicket: string;
   symbol: string;
@@ -62,6 +63,7 @@ interface OpenPositionRow {
 // userId in arx_live_positions.
 async function resolveOpenPositions(scope: EmergencyCloseScope): Promise<OpenPositionRow[]> {
   const baseCols = {
+    id: livePositionColumns.id,
     userId: livePositionColumns.userId,
     brokerTicket: livePositionColumns.brokerTicket,
     symbol: livePositionColumns.symbol,
@@ -141,6 +143,7 @@ async function closeOne(
       userId: pos.userId,
       commandType: "CLOSE_LIVE_POSITION",
       brokerTicket: pos.brokerTicket,
+      positionRowId: pos.id,
       symbol: pos.symbol,
       side: side(pos.side),
       volume: Number(pos.volume),

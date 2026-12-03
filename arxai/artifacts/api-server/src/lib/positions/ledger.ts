@@ -11,7 +11,7 @@
  * reads and compare-and-set reconciliation have different scopes. Transactions
  * must be passed through; never replace a supplied executor with the global db.
  */
-import { and, eq, getTableColumns, isNull, isNotNull, ne, desc, sql, type SQL } from "drizzle-orm";
+import { and, eq, getTableColumns, isNull, isNotNull, ne, or, desc, sql, type SQL } from "drizzle-orm";
 import type {
   AnyPgColumn,
   PgInsertValue,
@@ -122,9 +122,7 @@ export const livePositionWriter = {
   ) {
     const query = executor.insert(arxLivePositionsTable).values(values);
     return ignoreDuplicateTicket
-      ? query.onConflictDoNothing({
-          target: [arxLivePositionsTable.userId, arxLivePositionsTable.brokerTicket],
-        })
+      ? query.onConflictDoNothing()
       : query;
   },
   async insertReturning<T extends SelectedFieldsFlat>(
@@ -136,9 +134,7 @@ export const livePositionWriter = {
     const query = executor.insert(arxLivePositionsTable).values(values);
     return (
       ignoreDuplicateTicket
-        ? query.onConflictDoNothing({
-            target: [arxLivePositionsTable.userId, arxLivePositionsTable.brokerTicket],
-          })
+        ? query.onConflictDoNothing()
         : query
     ).returning(fields);
   },
@@ -223,12 +219,15 @@ export async function readOpenLivePositionsWithPools(executor: Pick<typeof db, "
     .from(arxLivePositionsTable)
     .leftJoin(
       tradePoolAllocationsTable,
-      // Ticket uniqueness is per-user, so the join MUST be scoped by BOTH the
+      // Tickets are per-account, so the join MUST be scoped by BOTH the
       // user id and the ticket — joining on ticket alone over-matches across
       // accounts and could attribute one user's position to another's pool.
       and(
         eq(arxLivePositionsTable.userId, tradePoolAllocationsTable.userId),
         eq(arxLivePositionsTable.brokerTicket, tradePoolAllocationsTable.brokerTicket),
+        // One trader may hold a ticket on two accounts: a linked allocation
+        // belongs to its own position row only.
+        or(isNull(tradePoolAllocationsTable.brokerPositionId), eq(tradePoolAllocationsTable.brokerPositionId, arxLivePositionsTable.id)),
       ),
     )
     .where(isNull(arxLivePositionsTable.closedAt));
@@ -258,8 +257,7 @@ export async function readAttributedLivePositions(userId: number) {
     .innerJoin(
       arxLivePositionsTable,
       and(
-        // Per-user isolation: arx_live_positions uniqueness is (user_id,
-        // broker_ticket), NOT global — so the join MUST be scoped by user or a
+        // Per-user isolation: a ticket is unique per broker account, NOT global — so the join MUST be scoped by user or a
         // shared ticket string could cross-join another user's live position.
         eq(arxLivePositionsTable.userId, sharedTradeAttributionTable.userId),
         eq(arxLivePositionsTable.brokerTicket, sharedTradeAttributionTable.mt5PositionTicket),

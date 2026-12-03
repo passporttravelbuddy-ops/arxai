@@ -1722,7 +1722,7 @@ it(
   },
 );
 
-async function manualProgressFixture(positionVolume = 0.2) {
+async function manualProgressFixture(positionVolume = 0.2, positionRowId?: number) {
   await db
     .update(positions)
     .set({ volume: positionVolume })
@@ -1735,6 +1735,7 @@ async function manualProgressFixture(positionVolume = 0.2) {
     side: "BUY",
     volume: 0.1,
     sourcePage: "LIVE_POSITION_OPS",
+    positionRowId,
   });
   assert.ok(r.ok);
   await db
@@ -1972,7 +1973,15 @@ async function ingestActualSnapshot(volume: number, reported?: unknown[]) {
   ).outputText;
   const { livePositionLedger, livePositionColumns } =
     await import("../../positions/ledger.js");
+  const { chooseSnapshotRow, connectionAccount, sameBrokerAccountRef } =
+    await import("../../positions/ticketAccount.js");
+  const { readLiveRowsByTicket } =
+    await import("../../positions/livePositionByTicket.js");
   const dependencies = {
+    chooseSnapshotRow,
+    connectionAccount,
+    sameBrokerAccountRef,
+    readLiveRowsByTicket,
     db,
     arxLiveCommandsTable: commands,
     and,
@@ -2274,13 +2283,18 @@ for (const outcome of ["LIVE_REJECTED", "LIVE_UNKNOWN", "LIVE_ACKNOWLEDGED"] as 
 for (const reusedTicket of [false,true]) it(`leased manual recovery holds snapshot revision changes (reused other-account ticket: ${reusedTicket})`, async () => {
   if(reusedTicket) await otherAccountRow();
   const beforeOther=(await ledgerRows())[1];
-  const input=await manualProgressFixture();
+  if(reusedTicket) {
+    // The ticket alone names two accounts: refused. The row says which one.
+    const unnamed=await createLiveOpsDraft({userId:9,commandType:"CLOSE_LIVE_POSITION",brokerTicket:"123",symbol:"EURUSD.a",side:"BUY",volume:0.1,sourcePage:"LIVE_POSITION_OPS"});
+    assert.ok(!unnamed.ok);
+    assert.equal(unnamed.reason,"AMBIGUOUS_BROKER_TICKET");
+  }
+  const input=await manualProgressFixture(0.2,reusedTicket ? 1 : undefined);
   await deferReceiptConsumers(input);
   const job=await claimPositionJob();
   await db.update(positions).set({volume:0.16,lastSyncedAt:new Date()}).where(eq(positions.id,1));
   const result=await settlementOutbox.runClaimedSettlement(job);
-  if(reusedTicket) assert.ok(["MANUAL_CLOSE_POSITION_REVISION_CHANGED","MANUAL_CLOSE_POSITION_BASIS_UNAVAILABLE"].includes(result.heldReason ?? ""),"legacy ticket-only selection may fail at exact row identity first; either must hold");
-  else assert.equal(result.heldReason,"MANUAL_CLOSE_POSITION_REVISION_CHANGED");
+  assert.equal(result.heldReason,"MANUAL_CLOSE_POSITION_REVISION_CHANGED");
   assert.equal((await ledgerRows())[0].volume,0.16);
   assert.deepEqual((await ledgerRows())[1],beforeOther);
   await settlementOutbox.runResultSettlementPass();

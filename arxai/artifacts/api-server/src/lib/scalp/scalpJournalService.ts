@@ -230,10 +230,13 @@ async function finalizeClosedEntry(
     const readings = new Map<string, number>();
     for (const c of closed) {
       const pl = c.floatingPl != null ? Number(c.floatingPl) : NaN;
-      if (c.brokerTicket != null && Number.isFinite(pl)) readings.set(String(c.brokerTicket), pl);
+      if (c.brokerTicket != null && Number.isFinite(pl)) {
+        // The same ticket closed on two accounts: which one is this leg is not known.
+        readings.set(String(c.brokerTicket), readings.has(String(c.brokerTicket)) ? NaN : pl);
+      }
       if (c.currentPrice != null) exitPrice = Number(c.currentPrice);
     }
-    if (tickets.every((t) => readings.has(t))) {
+    if (tickets.every((t) => Number.isFinite(readings.get(t)))) {
       ledgerReading = tickets.reduce((sum, t) => sum + readings.get(t)!, 0);
     }
   }

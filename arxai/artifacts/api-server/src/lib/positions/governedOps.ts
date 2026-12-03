@@ -22,6 +22,8 @@ export interface GovernedPosition {
   symbol: string;
   side: "BUY" | "SELL";
   lots: number;
+  /** LIVE: the stored row, when known; the operation is then bound to it. */
+  positionRowId?: number | null;
 }
 
 export interface GovernedOpResult { ok: boolean; commandId: string | null; reason: string | null }
@@ -93,7 +95,7 @@ export async function submitGovernedModify(userId: number, pos: GovernedPosition
   if (pos.venue === "LIVE") {
     const pipe = await import("../live/liveCommandPipeline.js");
     const draft = await pipe.createLiveOpsDraft({
-      userId, commandType: "MODIFY_LIVE_SLTP", brokerTicket: pos.ticket, symbol: pos.symbol, side: pos.side,
+      userId, commandType: "MODIFY_LIVE_SLTP", brokerTicket: pos.ticket, positionRowId: pos.positionRowId, symbol: pos.symbol, side: pos.side,
       volume: pos.lots, newStopLoss: stopLoss, newTakeProfit: takeProfit, sourcePage,
     });
     if (!draft.ok) return { ok: false, commandId: null, reason: draft.reason };
@@ -113,7 +115,7 @@ export async function submitGovernedClose(userId: number, pos: GovernedPosition,
   if (pos.venue === "LIVE") {
     const pipe = await import("../live/liveCommandPipeline.js");
     const draft = await pipe.createLiveOpsDraft({
-      userId, commandType: "CLOSE_LIVE_POSITION", brokerTicket: pos.ticket, symbol: pos.symbol, side: pos.side,
+      userId, commandType: "CLOSE_LIVE_POSITION", brokerTicket: pos.ticket, positionRowId: pos.positionRowId, symbol: pos.symbol, side: pos.side,
       volume: pos.lots, sourcePage,
     });
     if (!draft.ok) return { ok: false, commandId: null, reason: draft.reason };

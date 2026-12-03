@@ -16,6 +16,7 @@
 //   rejects), the cycle locks in CLOSE_FAILED_MANUAL_REQUIRED — we never
 //   retry. An operator must use /resolve to acknowledge.
 
+import { findLivePositionByTicket } from "../positions/livePositionByTicket.js";
 import { isHeartbeatAgeMsFresh, MT5_HEARTBEAT_FRESH_BELOW_SECONDS } from "../brokerHub/freshness.js";
 import { livePositionLedger, livePositionColumns } from "../positions/ledger.js";
 import { selectLiveOpenPositions } from "../positions/openPositions.js";
@@ -482,10 +483,8 @@ export async function advanceCycle(args: { userId: number; cycleId: string }): P
     const openTicket = update.openBrokerTicket ?? row.openBrokerTicket;
     if (openTicket) {
       // position detected?
-      const [pos] = await livePositionLedger.read({
-        where: and(eq(livePositionColumns.userId, args.userId), eq(livePositionColumns.brokerTicket, openTicket)),
-        limit: 1,
-      });
+      const found = await findLivePositionByTicket({ userId: args.userId, ticket: openTicket });
+      const pos = found.ok ? found.row : null;
       if (pos && !row.positionDetectedAt) {
         update.positionDetectedAt = pos.lastSyncedAt ?? now;
         changed = true;
@@ -564,16 +563,8 @@ export async function advanceCycle(args: { userId: number; cycleId: string }): P
       // reason — INDEPENDENT of the retcode value. A phantom close must never
       // mark the cycle COMPLETED / surface to the user as "executed".
       const openTicket = update.openBrokerTicket ?? row.openBrokerTicket;
-      const closePosRows = openTicket
-        ? await livePositionLedger.select(
-          { closedAt: livePositionColumns.closedAt },
-          {
-            where: and(eq(livePositionColumns.userId, args.userId), eq(livePositionColumns.brokerTicket, openTicket)),
-            limit: 1,
-          },
-        )
-        : [];
-      const closePos = closePosRows[0];
+      const closeFound = openTicket ? await findLivePositionByTicket({ userId: args.userId, ticket: openTicket }) : null;
+      const closePos = closeFound?.ok ? closeFound.row : null;
       const closeEvidence = resolveLiveCloseConfirmation({
         positionClosedAt: closePos?.closedAt ?? null,
         commandStatus: close.status,
