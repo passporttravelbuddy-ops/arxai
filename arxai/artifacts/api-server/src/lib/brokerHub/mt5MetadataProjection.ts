@@ -4,6 +4,7 @@ import type {
 } from "@workspace/domain/broker-hub";
 import type { Mt5OwnedConnection } from "./mt5ReadOnlyAdapter.js";
 import { isBrokerHubReadOnlyEnabled } from "./featureFlag.js";
+import { brokerReadEnvironment } from "./environment.js";
 
 export interface Mt5MetadataProjectionInput {
   readonly userId: number;
@@ -15,14 +16,6 @@ function maskAccountRef(value: string | null): string | null {
   if (!value) return null;
   if (value.length <= 4) return "•".repeat(value.length);
   return `${value.slice(0, 2)}${"•".repeat(Math.max(3, value.length - 4))}${value.slice(-2)}`;
-}
-
-function environmentOf(connection: Mt5OwnedConnection): "UNKNOWN" | "DEMO" | "LIVE" {
-  const mode = connection.mode.trim().toUpperCase();
-  const accountType = connection.accountType.trim().toLowerCase();
-  if (mode === "LIVE" || accountType === "live" || accountType === "real") return "LIVE";
-  if (mode === "DEMO" || accountType === "demo") return "DEMO";
-  return "UNKNOWN";
 }
 
 function metadataStatus(connection: Mt5OwnedConnection | null): BrokerConnectionStatus {
@@ -52,7 +45,7 @@ export function projectMt5Metadata(
       userId: input.userId,
       nativeConnectionRef: connection ? String(connection.id) : "unavailable",
     },
-    environment: connection ? environmentOf(connection) : "UNKNOWN",
+    environment: connection ? brokerReadEnvironment(connection.mode, connection.accountType) : "UNKNOWN",
     status: metadataStatus(connection),
     adapterNativeStatus: connection?.status ?? null,
     accountRefMasked: connection ? maskAccountRef(connection.accountNumber) : null,
