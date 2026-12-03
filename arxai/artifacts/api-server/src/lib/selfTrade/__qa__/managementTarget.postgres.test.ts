@@ -1922,7 +1922,7 @@ for (const recovery of ["exact retry", "snapshot repair", "outbox worker"] as co
 
 // Actual snapshot handler body with real database/ledger/repair; only bridge
 // authentication and advisory notifications/guardian scheduling are controlled.
-async function ingestActualSnapshot(volume: number) {
+async function ingestActualSnapshot(volume: number, reported?: unknown[]) {
   const source = readFileSync(
     new URL("../../../routes/mt5Live.ts", import.meta.url),
     "utf8",
@@ -2003,7 +2003,7 @@ async function ingestActualSnapshot(volume: number) {
     {
       connection: conn,
       body: {
-        positions: [
+        positions: reported ?? [
           {
             ticket: "123",
             symbol: "EURUSD.a",
@@ -2023,7 +2023,7 @@ async function ingestActualSnapshot(volume: number) {
     },
   );
   assert.equal(reply.ok, true);
-  assert.equal(reply.upserts, 1);
+  assert.equal(reply.upserts, reported ? reported.length : 1);
 }
 it("actual snapshot before first manual result cannot double-subtract broker-applied volume", async () => {
   const input = await manualProgressFixture();
@@ -2201,6 +2201,76 @@ it("position commit before worker finish is recovered once, with no Mission call
   assert.equal(missionCloseCalls,0,"server recovery must not replay advisory callback");
   assert.equal((await pool.query("select count(*) from execution_events where event_type='POSITION_RESULT_APPLIED'")).rows[0].count,"1");
 });
+// ── Full manual close, then the position is absent from complete sweeps ─────
+// Universal Agent v1.55 HandleClosePosition reports a full close as CLOSED with
+// trade.ResultOrder() (the CLOSING order's ticket, not the position's) and
+// requestedVolume 0.0000, unversioned. Snapshots arrive every 10 seconds.
+const eaV155FullClose = { brokerTicket: "900124", executedVolume: 0 };
+async function ageAbsence(seconds = 130) {
+  await pool.query(`update arx_live_positions set first_broker_absent_at = first_broker_absent_at - make_interval(secs => ${seconds}) where id=1`);
+  await pool.query(`update arx_live_commands set sent_to_mt5_at = now() - make_interval(secs => ${seconds + 60}) where command_type='CLOSE_LIVE_POSITION'`);
+}
+async function absentSweeps(n: number) { for (let i = 0; i < n; i++) await ingestActualSnapshot(0, []); }
+const manualJob = async () => (await pool.query("select status,reason from result_settlement_jobs where consumer='MANUAL_CLOSE_POSITION'")).rows[0];
+
+for (const [name, report] of [
+  ["the v1.55 report shape (close-order ticket, zero volume)", eaV155FullClose],
+  ["a snapshot between the close and its result", { brokerTicket: "123", executedVolume: 0.1 }],
+] as const) it(`a broker-confirmed full close settles once complete sweeps exclude it: ${name}`, async () => {
+  const input = await manualProgressFixture(0.1);
+  if (report.brokerTicket === "123") await ingestActualSnapshot(0.1);
+  const result = await recordLiveCommandResult({ ...input, ...report });
+  assert.equal(result.positionSettlement, "HELD");
+  // Not on the receipt alone, nor on too few / too young absences.
+  await absentSweeps(3);
+  assert.equal((await ledgerRows())[0].closedAt, null, "absent for seconds only: still held");
+  await ageAbsence();
+  await absentSweeps(1);
+  const [row] = await ledgerRows();
+  assert.ok(row.closedAt, "settled");
+  assert.equal(row.reconcileState, null);
+  assert.equal((await manualJob()).status, "DONE");
+  const marks = (await pool.query("select payload from execution_events where event_type='POSITION_RESULT_APPLIED'")).rows;
+  assert.equal(marks.length, 1);
+  assert.equal(marks[0].payload.basis, "BROKER_CLOSE_RECEIPT_AND_ABSENCE");
+  await absentSweeps(2);
+  assert.equal((await pool.query("select 1 from execution_events where event_type='POSITION_RESULT_APPLIED'")).rows.length, 1, "once");
+});
+
+it("control: the same arrangement with nothing contradicting it settles", async () => {
+  const input = await manualProgressFixture(0.1);
+  await recordLiveCommandResult({ ...input, ...eaV155FullClose });
+  await absentSweeps(3);
+  await ageAbsence();
+  assert.equal(await reconcileGhostClosedPositions(9), 1);
+});
+for (const [name, arrange] of [
+  ["it reappears in a sweep", async () => { await ingestActualSnapshot(0.1); }],
+  ["the request was partial", async () => { await pool.query("update arx_live_positions set volume=0.2 where id=1"); }],
+  ["the row is another account's", async () => { await pool.query("update arx_live_positions set account_login='B' where id=1"); }],
+  ["the row was opened later (reused ticket)", async () => { await pool.query("update arx_live_positions set opened_at=opened_at + interval '1 hour' where id=1"); }],
+  ["it was absent before the close was sent", async () => { await pool.query("update arx_live_commands set sent_to_mt5_at=now() where command_type='CLOSE_LIVE_POSITION'"); }],
+  ["the command row no longer matches its receipt", async () => { await pool.query("update arx_live_commands set fill_price=9, executed_volume=0.05 where command_type='CLOSE_LIVE_POSITION'"); }],
+  ["the signed basis was tampered with", async () => { await pool.query("update arx_live_commands set payload=jsonb_set(payload,'{manualClosePositionBasisV1,volume}','0.4') where command_type='CLOSE_LIVE_POSITION'"); }],
+] as const) it(`a held full close stays held when ${name}`, async () => {
+  const input = await manualProgressFixture(0.1);
+  await recordLiveCommandResult({ ...input, ...eaV155FullClose });
+  await absentSweeps(3);
+  await ageAbsence();
+  await arrange();
+  assert.equal(await reconcileGhostClosedPositions(9), 0);
+  assert.equal((await ledgerRows())[0].closedAt, null);
+});
+for (const outcome of ["LIVE_REJECTED", "LIVE_UNKNOWN", "LIVE_ACKNOWLEDGED"] as const)
+  it(`absence never settles a close the broker reported as ${outcome}`, async () => {
+    const input = await manualProgressFixture(0.1);
+    await recordLiveCommandResult({ ...input, ...eaV155FullClose, outcome, brokerTicket: null, executedVolume: null });
+    await absentSweeps(3);
+    await ageAbsence();
+    assert.equal(await reconcileGhostClosedPositions(9), 0);
+    assert.equal((await ledgerRows())[0].closedAt, null);
+  });
+
 for (const reusedTicket of [false,true]) it(`leased manual recovery holds snapshot revision changes (reused other-account ticket: ${reusedTicket})`, async () => {
   if(reusedTicket) await otherAccountRow();
   const beforeOther=(await ledgerRows())[1];
