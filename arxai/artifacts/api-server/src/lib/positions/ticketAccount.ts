@@ -19,6 +19,11 @@ export function connectionAccount(c: { id: number; accountNumber?: string | null
   return { bridgeConnectionId: c.id, accountLogin: c.accountNumber ?? null, brokerServer: c.brokerName ?? null };
 }
 
+/** The account a demo command was sent to. A master-routed command stores a masked login: its bridge decides. */
+export function demoCommandAccount(c: { bridgeConnectionId: number; accountLogin: string | null; routedViaMaster?: boolean | null }): BrokerAccountRef {
+  return { bridgeConnectionId: c.bridgeConnectionId, accountLogin: c.routedViaMaster ? null : c.accountLogin, brokerServer: null };
+}
+
 const text = (v: unknown): string | null => {
   const s = typeof v === "string" ? v.trim() : "";
   return s === "" ? null : s;
@@ -105,6 +110,16 @@ export function chooseSnapshotRow<T extends TicketRow & { symbol: string; side: 
   // Connection ids differ and a login is missing on one side: not proof of
   // another account, so the position itself decides.
   return rows.find((r) => (text(r.accountLogin) == null || text(account.accountLogin) == null) && samePosition(r)) ?? null;
+}
+
+/**
+ * Closed, and not seen at the broker since: nothing is left to act on. A row
+ * closed on evidence (operator or absence) stays actionable, because that
+ * evidence can be wrong and the trader must be able to flatten.
+ */
+export function settledClosed(r: { closedAt: Date | string | null; reconcileState?: string | null; lastSyncedAt?: Date | string | null }): boolean {
+  if (r.closedAt == null || r.reconcileState != null) return false;
+  return r.lastSyncedAt == null || new Date(r.lastSyncedAt).getTime() <= new Date(r.closedAt).getTime();
 }
 
 export const AMBIGUOUS_TICKET_DETAIL =

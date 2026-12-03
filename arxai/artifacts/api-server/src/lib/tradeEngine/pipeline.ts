@@ -355,7 +355,7 @@ async function submitPaper(r: PaperOpen | PaperClose | PaperModify): Promise<Tra
   }
   const detail = res.reason === "RISK_GOVERNOR_BLOCK"
     ? { primaryReason: res.primaryReason, blockedBy: res.blockedBy, auditEventId: res.auditEventId }
-    : res.reason === "INVALID_SLTP_GEOMETRY" && res.entryPrice !== undefined ? { entryPrice: res.entryPrice } : undefined;
+    : (res.reason === "INVALID_SLTP_GEOMETRY" || res.reason === "LIMIT_PRICE_NOT_REACHED") && res.entryPrice !== undefined ? { entryPrice: res.entryPrice } : undefined;
   return { ok: false, mode: "PAPER", intent: r.intent, commandId: null, reason: res.reason, ...(detail ? { detail } : {}) };
 }
 

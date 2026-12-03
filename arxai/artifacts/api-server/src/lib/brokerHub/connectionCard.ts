@@ -132,7 +132,8 @@ export function buildConnectionCard(i: ConnectionCardInput): ConnectionCard {
   let marketDataHealth: ConnectionCard["marketDataHealth"] = "UNKNOWN";
   if (i.lastPositionsSnapshotAt != null) {
     const ageSec = (i.now.getTime() - i.lastPositionsSnapshotAt.getTime()) / 1000;
-    marketDataHealth = ageSec <= MT5_POSITIONS_SNAPSHOT_FRESH_SECONDS ? "HEALTHY" : "STALE";
+    // A snapshot dated after the server's clock has no verifiable age.
+    marketDataHealth = ageSec >= 0 && ageSec <= MT5_POSITIONS_SNAPSHOT_FRESH_SECONDS ? "HEALTHY" : "STALE";
   } else {
     unavailable.push("marketDataHealth: no telemetry snapshot has been received");
   }
@@ -149,11 +150,15 @@ export function buildConnectionCard(i: ConnectionCardInput): ConnectionCard {
     tradingHealth = "READY";
   }
 
+  // The account type the EA reports decides: a real-money account is never
+  // labelled DEMO because a stored mode says so.
   const environment: ConnectionCard["environment"] =
-    i.mode === "DEMO" || i.accountType === "demo" ? "DEMO"
-      : i.mode === "LIVE" || i.accountType === "live" || i.accountType === "real" ? "LIVE"
-        : i.mode === "MOCK" ? "MOCK"
-          : "UNKNOWN";
+    i.mode === "MOCK" ? "MOCK"
+      : i.accountType === "live" || i.accountType === "real" ? "LIVE"
+        : i.accountType === "demo" || i.accountType === "contest" ? "DEMO"
+          : i.mode === "LIVE" ? "LIVE"
+            : i.mode === "DEMO" ? "DEMO"
+              : "UNKNOWN";
   if (environment === "UNKNOWN") {
     unavailable.push("environment: neither mode nor accountType has been reported");
   }

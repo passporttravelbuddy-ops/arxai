@@ -2061,6 +2061,22 @@ export function isLivePartialCloseRequest(requestedVolume: number, positionVolum
 }
 
 /**
+ * The size a close is measured against: the volume signed at draft, or, when
+ * the draft carries none (it disagreed with the ledger row), the open ledger
+ * row's size now, so an old EA does not close a whole position for a smaller
+ * request. Null when neither is known: protective dispatch stays available.
+ */
+export async function closeReferenceVolume(row: { userId: number; payload: unknown }): Promise<number | null> {
+  const payload = row.payload as Record<string, unknown> | null;
+  const basis = payload?.["manualClosePositionBasisV1"] as { volume?: unknown } | undefined;
+  if (typeof basis?.volume === "number") return basis.volume;
+  const ticket = payload?.["brokerTicket"];
+  if (typeof ticket !== "string" || !ticket) return null;
+  const choice = await findLivePositionByTicket({ userId: row.userId, ticket, positionRowId: targetPositionFrom(payload)?.positionRowId });
+  return choice.ok && choice.row && choice.row.closedAt == null ? Number(choice.row.volume) : null;
+}
+
+/**
  * Phase B — Create a draft for CLOSE_LIVE_POSITION or MODIFY_LIVE_SLTP.
  * These ops are bound to an existing live position (ticket) and skip the
  * place-only preflight (SL requirement, market-allowlist for new entries).
@@ -3788,8 +3804,7 @@ export async function dispatchLiveCommand(args: { userId: number; commandId: str
   // when the dispatch bridge reports an older (or unknown) EA version.
   // Additive: only ADDS a block.
   if (row.commandType === "CLOSE_LIVE_POSITION") {
-    const basis = (row.payload as Record<string, unknown> | null)?.["manualClosePositionBasisV1"] as { volume?: unknown } | undefined;
-    const positionVolume = typeof basis?.volume === "number" ? basis.volume : null;
+    const positionVolume = await closeReferenceVolume(row);
     if (isLivePartialCloseRequest(Number(row.requestedVolume), positionVolume) && !eaHonoursLiveCloseVolume(bridge?.eaVersion)) {
       const reason = LIVE_PARTIAL_CLOSE_UNSUPPORTED;
       const [blocked] = await db.update(arxLiveCommandsTable).set({

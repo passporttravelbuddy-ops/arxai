@@ -165,3 +165,13 @@ test("the list route advertises no order submission (Phase 1 is read-only)", () 
   const block = routeSrc.slice(start, routeSrc.indexOf("router.get", start + 10));
   assert.match(block, /orderSubmissionAvailable: false/);
 });
+
+test("a real-money account is never labelled DEMO because the stored mode says DEMO", () => {
+  for (const accountType of ["live", "real"]) assert.equal(buildConnectionCard(input({ mode: "DEMO", accountType })).environment, "LIVE");
+  assert.equal(buildConnectionCard(input({ mode: "LIVE", accountType: "demo" })).environment, "DEMO");
+  assert.equal(buildConnectionCard(input({ mode: "DEMO", accountType: null })).environment, "DEMO");
+});
+
+test("a snapshot dated after the server clock is not healthy", () => {
+  assert.equal(buildConnectionCard(input({ lastPositionsSnapshotAt: fresh(-60) })).marketDataHealth, "STALE");
+});

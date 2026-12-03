@@ -269,6 +269,8 @@ export const INTEGRATION_LANE_TESTS: readonly IntegrationLaneTest[] = [
   { pkg: "@workspace/api-server", script: "test:risk-governor-rules" },
   { pkg: "@workspace/api-server", script: "test:risk-governor-pipelines" },
   { pkg: "@workspace/api-server", script: "test:live-ticket-per-account" },
+  { pkg: "@workspace/api-server", script: "test:demo-position-tracking" },
+  { pkg: "@workspace/api-server", script: "test:order-path-limits" },
   { pkg: "@workspace/api-server", script: "test:risk-governor-automation" },
   // Position Guardian: the post-fill protection check case by case, then on a
   // real DB — governed stop vs broker stop, restore through the governed

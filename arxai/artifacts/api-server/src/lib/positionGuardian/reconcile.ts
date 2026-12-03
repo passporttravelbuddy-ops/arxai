@@ -167,6 +167,16 @@ async function loadLiveFacts(userId: number, ticket: string, account?: BrokerAcc
   };
 }
 
+/**
+ * The demo EA reports prices to 5 decimals and the demo table stores them as
+ * 4-byte reals. A stop that differs from the governed one only by that is the
+ * governed stop, not a moved one.
+ */
+function unrounded(reported: number | null, governed: number | null): number | null {
+  if (reported == null || governed == null) return reported;
+  return Math.abs(reported - governed) <= Math.max(5.1e-6, Math.abs(governed) * 1.2e-7) ? governed : reported;
+}
+
 async function loadDemoFacts(userId: number, ticket: string): Promise<GuardianFacts | null> {
   const [open] = await db.select().from(mt5DemoCommandsTable).where(and(
     eq(mt5DemoCommandsTable.userId, userId),
@@ -205,20 +215,23 @@ async function loadDemoFacts(userId: number, ticket: string): Promise<GuardianFa
   const filledLots = open.fillVolume ?? num(p["lotSize"]) ?? 0;
   const lots = remainingLots(filledLots, closes.map((c) => c.fill ?? num(((c.payload ?? {}) as Record<string, unknown>)["lotSize"])));
   if (lots <= LOT_EPS) return null;
+  const governedStop = (lastStop ? num(pl(lastStop)["stopLoss"]) : null) ?? num(p["stopLoss"]);
+  const governedTarget = (lastTp ? num(pl(lastTp)["takeProfit"]) : null) ?? num(p["takeProfit"]);
 
   return {
     governed: {
       ticket, symbol: String(p["symbol"] ?? ""), side, lots,
       requestedLots: num(p["lotSize"]), filledLots,
       sizeChangedAt: latest(closes.map((c) => c.at)),
-      stopLoss: (lastStop ? num(pl(lastStop)["stopLoss"]) : null) ?? num(p["stopLoss"]),
-      takeProfit: (lastTp ? num(pl(lastTp)["takeProfit"]) : null) ?? num(p["takeProfit"]),
+      stopLoss: governedStop,
+      takeProfit: governedTarget,
       sourceCommandId: lastStop?.commandId ?? open.commandId,
       governedAt: (lastStop ?? open).filledAt ?? (lastStop ?? open).updatedAt,
     },
     broker: pos && pos.status !== "CLOSED"
       ? {
-          present: true, side: pos.direction, lots: pos.lotSize, stopLoss: pos.stopLoss, takeProfit: pos.takeProfit,
+          present: true, side: pos.direction, lots: pos.lotSize,
+          stopLoss: unrounded(pos.stopLoss, governedStop), takeProfit: unrounded(pos.takeProfit, governedTarget),
           currentPrice: pos.currentPrice, observedAt: pos.lastSyncedAt,
         }
       : { present: false, side: null, lots: null, stopLoss: null, takeProfit: null, currentPrice: null,

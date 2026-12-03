@@ -22,7 +22,7 @@
 //   otherwise an audit-warn row is logged and the dispatch result is still
 //   returned to the caller (the EA can still poll + execute).
 
-import { AMBIGUOUS_TICKET_DETAIL, positionRowIdFrom } from "../lib/positions/ticketAccount.js";
+import { AMBIGUOUS_TICKET_DETAIL, positionRowIdFrom, settledClosed } from "../lib/positions/ticketAccount.js";
 import { findLivePositionByTicket } from "../lib/positions/livePositionByTicket.js";
 import { livePositionLedger, livePositionColumns } from "../lib/positions/ledger.js";
 import { Router, type Request } from "express";
@@ -594,6 +594,7 @@ router.post("/trades/live-shared/positions/:ticket/close", requireUser, async (r
   if (!choice.ok) { res.status(409).json({ error: choice.reason, detail: AMBIGUOUS_TICKET_DETAIL, ...envelope() }); return; }
   const pos = choice.row;
   if (!pos) { res.status(404).json({ error: "POSITION_NOT_FOUND", ...envelope() }); return; }
+  if (settledClosed(pos)) { res.status(409).json({ error: "POSITION_ALREADY_CLOSED", ...envelope() }); return; }
   const draft = await draftTrade({ mode: "LIVE", kind: "OPS" }, {
     userId,
     commandType: "CLOSE_LIVE_POSITION",
@@ -629,6 +630,7 @@ router.post("/trades/live-shared/positions/:ticket/modify", requireUser, async (
   if (!choice.ok) { res.status(409).json({ error: choice.reason, detail: AMBIGUOUS_TICKET_DETAIL, ...envelope() }); return; }
   const pos = choice.row;
   if (!pos) { res.status(404).json({ error: "POSITION_NOT_FOUND", ...envelope() }); return; }
+  if (settledClosed(pos)) { res.status(409).json({ error: "POSITION_ALREADY_CLOSED", ...envelope() }); return; }
   const draft = await draftTrade({ mode: "LIVE", kind: "OPS" }, {
     userId,
     commandType: "MODIFY_LIVE_SLTP",

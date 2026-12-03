@@ -170,7 +170,7 @@ router.post("/mt5/live-command-result", bridgeAuthPerUserOnly, async (req: AugRe
     res.status(400).json({ error: "INVALID_BODY", detail: "commandId and status required" });
     return;
   }
-  const outcome = outcomeRaw as (typeof allowedOutcomes)[number];
+  const reported = outcomeRaw as (typeof allowedOutcomes)[number];
 
   // Ownership re-check: the command must belong to this bridge's user.
   const owned = await db.select().from(arxLiveCommandsTable)
@@ -181,6 +181,11 @@ router.post("/mt5/live-command-result", bridgeAuthPerUserOnly, async (req: AugRe
     return;
   }
 
+  // This endpoint's EAs execute market orders, closes and stop/target changes
+  // only. "Filled" for a pending-order command is not a fill anyone can rely
+  // on: it is kept as unknown (reservation held) for reconciliation.
+  const unsupported = reported === "LIVE_FILLED" && /PENDING/.test(owned[0].commandType);
+  const outcome = unsupported ? "LIVE_UNKNOWN" as const : reported;
   const result = await recordLiveCommandResult({
     userId: conn.userId!,
     commandId,
