@@ -43,7 +43,7 @@ import {
   type PlatformBridgeMode,
 } from "@workspace/domain/safety-contracts";
 import { loadAndEvaluateUserMasterLiveAccessGate } from "../lib/mt5/userMasterLiveAccessGate.js";
-import { liveBrokerExecutionEnabled } from "../lib/live/phaseBConfig.js";
+import { venueTradingVerdict } from "../lib/safety/tradingHalt.js";
 import { getMyArming } from "../lib/live/liveArming.js";
 import {
   buildApprovedTraderLiveState,
@@ -121,7 +121,7 @@ const PLATFORM_BLOCK_HEADLINES: Record<PlatformBridgeMode, string> = {
 router.get("/me/live-readiness", requireUser, async (req, res) => {
   const userId = req.authUser!.id;
 
-  const [platformSettings, vAccounts, userGate, arming, liveState] = await Promise.all([
+  const [platformSettings, vAccounts, userGate, arming, liveState, venue] = await Promise.all([
     loadPlatformSettings(),
     db
       .select({
@@ -133,6 +133,8 @@ router.get("/me/live-readiness", requireUser, async (req, res) => {
     loadAndEvaluateUserMasterLiveAccessGate(userId),
     getMyArming(userId),
     buildApprovedTraderLiveState(userId),
+    // The stops, venue switch and broker operator controls dispatch enforces (never seeds).
+    venueTradingVerdict({ userId, venue: "LIVE", ifMissing: "fail_closed" }),
   ]);
 
   const s = platformSettings.config;
@@ -141,7 +143,8 @@ router.get("/me/live-readiness", requireUser, async (req, res) => {
     accountRoutingMode: s?.accountRoutingMode,
     masterBridgeLiveEnabled: !!s?.masterBridgeLiveEnabled,
     sharedLiveTradingEnabled: !!s?.sharedLiveTradingEnabled,
-    liveBrokerExecutionEnabled: liveBrokerExecutionEnabled(),
+    // Dispatch gate 1: the server env AND the operator arm, never the env alone.
+    liveBrokerExecutionEnabled: platformSettings.switches.liveBrokerExecution.enabled,
   });
 
   // ---- Attached status (visibility scaffolding) -------------------------
@@ -181,10 +184,11 @@ router.get("/me/live-readiness", requireUser, async (req, res) => {
   const armed = arming?.isArmed === true;
   const killSwitchEngaged = arming?.killSwitchEngaged === true;
 
-  // EXECUTION is ready ONLY when the platform permits live execution, the
-  // per-user gate passes, the kill switch is clear, AND the user has
+  // EXECUTION is ready ONLY when the platform permits live execution, no stop,
+  // closed venue or broker operator control holds new entries, the per-user
+  // gate passes, the kill switch is clear, AND the user has
   // manually armed. Arming is never implied by approval/attachment.
-  const executionReady = !platformBlocked && !userBlocked && armed && !killSwitchEngaged;
+  const executionReady = !platformBlocked && !userBlocked && venue.allowed && armed && !killSwitchEngaged;
 
   let execHeadline: string;
   let execNextStep: string;
@@ -196,13 +200,16 @@ router.get("/me/live-readiness", requireUser, async (req, res) => {
     execHeadline = PLATFORM_BLOCK_HEADLINES[platform.mode];
     execNextStep =
       platform.mode === "master_live_bridge_execution_pending"
-        ? "An admin must enable the server live-execution switch."
+        ? "An operator must enable the server live-execution switch and arm live execution."
         : platform.mode === "master_live_bridge_readonly"
           ? "An admin must take the master bridge out of read-only mode."
           : "Real broker execution will become available once an admin enables it.";
   } else if (killSwitchEngaged) {
     execHeadline = "Live trading is halted by the kill switch";
     execNextStep = "Reset the kill switch before arming again.";
+  } else if (!venue.allowed) {
+    execHeadline = "Live trading is paused";
+    execNextStep = venue.reasons.join(" ");
   } else if (!armed) {
     execHeadline = "Arm live trading to execute";
     execNextStep = "Open Live Arming and complete the manual arming gate. Every dispatch still re-checks all 18 safety gates.";
@@ -229,7 +236,7 @@ router.get("/me/live-readiness", requireUser, async (req, res) => {
       approved: !userBlocked && userGate.decision === "PASS",
       armed,
       killSwitchEngaged,
-      blocked: userBlocked || platformBlocked,
+      blocked: userBlocked || platformBlocked || !venue.allowed,
       headline: execHeadline,
       nextStep: execNextStep,
     },

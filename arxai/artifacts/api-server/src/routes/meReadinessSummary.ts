@@ -21,7 +21,8 @@ import {
   type PlatformBridgeMode,
 } from "@workspace/domain/safety-contracts";
 import { loadAndEvaluateUserMasterLiveAccessGate } from "../lib/mt5/userMasterLiveAccessGate.js";
-import { liveBrokerExecutionEnabled } from "../lib/live/phaseBConfig.js";
+import { venueTradingVerdict } from "../lib/safety/tradingHalt.js";
+import { getMyArming } from "../lib/live/liveArming.js";
 
 const router: IRouter = Router();
 router.use(express.json());
@@ -61,10 +62,18 @@ router.get("/me/readiness/summary", requireUser, async (req, res) => {
     accountRoutingMode: s?.accountRoutingMode,
     masterBridgeLiveEnabled: !!s?.masterBridgeLiveEnabled,
     sharedLiveTradingEnabled: !!s?.sharedLiveTradingEnabled,
-    liveBrokerExecutionEnabled: liveBrokerExecutionEnabled(),
+    // Dispatch gate 1: the server env AND the operator arm, never the env alone.
+    liveBrokerExecutionEnabled: switches.liveBrokerExecution.enabled,
   });
 
-  const userGate = await loadAndEvaluateUserMasterLiveAccessGate(userId);
+  // The same stops, venue switch and broker operator controls dispatch enforces.
+  // fail_closed: a user-facing GET never seeds the settings row.
+  const [userGate, venue, arming] = await Promise.all([
+    loadAndEvaluateUserMasterLiveAccessGate(userId),
+    venueTradingVerdict({ userId, venue: "LIVE", ifMissing: "fail_closed" }),
+    getMyArming(userId),
+  ]);
+  const armed = arming?.isArmed === true;
 
   // The per-user master-live access gate ONLY governs the shared-master
   // routing path. When the platform is in demo or per-user-bridge mode,
@@ -91,11 +100,19 @@ router.get("/me/readiness/summary", requireUser, async (req, res) => {
     primaryHeadline = PLATFORM_BLOCK_HEADLINES[platform.mode];
     primaryNextStep =
       platform.mode === "master_live_bridge_execution_pending"
-        ? "An admin must enable the server live-execution switch."
+        ? "An operator must enable the server live-execution switch and arm live execution."
         : platform.mode === "master_live_bridge_readonly"
         ? "An admin must take the master bridge out of read-only mode."
         : "Real broker execution will become available once an admin enables it.";
     primaryReasonPlain = platform.headline;
+  } else if (!venue.allowed) {
+    primaryHeadline = "Live trading is paused";
+    primaryReasonPlain = venue.reasons.join(" ");
+    primaryNextStep = "New live orders are refused until this clears. Closing open positions has its own checks.";
+  } else if (!armed) {
+    primaryHeadline = "Arm live trading to execute";
+    primaryReasonPlain = "Your account is not armed for live trading.";
+    primaryNextStep = "Open Live Arming and complete the manual arming gate.";
   } else {
     primaryHeadline = "Live trading is available for your account";
     primaryNextStep = "Place trades from the Live Trade Ticket. All Phase B gates are re-checked per dispatch.";
@@ -110,7 +127,7 @@ router.get("/me/readiness/summary", requireUser, async (req, res) => {
     plainEnglish: {
       headline: primaryHeadline,
       demoAvailable: platform.demoAvailable,
-      liveBrokerExecutionPossible: platform.liveBrokerExecutionPossible && !userBlocked,
+      liveBrokerExecutionPossible: platform.liveBrokerExecutionPossible && !userBlocked && venue.allowed && armed,
       primaryReason: primaryReasonPlain,
       nextStep: primaryNextStep,
     },

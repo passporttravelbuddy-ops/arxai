@@ -218,7 +218,7 @@ function readyAccountWithPublicFeed(): UnifiedLiveReadinessInput {
   return {
     userId: 7, email: "offline@example.invalid", role: "USER", isInvestor: false, isBotAgentSystem: false, isHumanTrader: true,
     accountMode: "LIVE", liveApproved: true, sharedBridgeApproved: true, fullLiveActivation: true, armed: true,
-    serverLiveExecutionOn: true, killSwitchEngaged: false, platformStopSources: [], riskProfileReady: true,
+    serverLiveExecutionOn: true, killSwitchEngaged: false, platformStopSources: [], liveVenueOpen: true, brokerControlBlocks: [], riskProfileReady: true,
     bridgeMode: "MASTER_LIVE_SHARED", bridgeHeartbeatFresh: true, brokerAccountId: 42,
     allocationSource: "SHARED_MASTER_POOL", allocatedAmount: 1000, availableLiveAllocation: 800, hasAllocation: true,
     symbol: "V75", brokerSymbol: "V75", normalizedSymbol: "V75", selectedTimeframe: "M1",

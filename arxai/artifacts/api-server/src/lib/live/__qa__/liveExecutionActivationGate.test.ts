@@ -39,6 +39,8 @@ function baseState(overrides: Partial<ApprovedTraderLiveState> = {}): ApprovedTr
     emergencyKillSwitch: false,
     platformStopEngaged: false,
     platformStopSources: [],
+    liveVenueOpen: true,
+    brokerControlBlocks: [],
     sharedLiveTradingEnabled: true,
     riskProfileReady: true,
     approvedSymbols: ["EURUSD"],
