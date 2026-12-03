@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import ts from "typescript";
 // The real classifier: unversioned EA bodies take the legacy mapping path.
-import { normalizeTerminalResultEvidence } from "../../lib/mt5/terminalResultEvidence.js";
+import { normalizeTerminalResultEvidence, refusalIsAmbiguous } from "../../lib/mt5/terminalResultEvidence.js";
 // The real ATI cost-receipt builder the route calls for the live owner's result.
 import { atiCostReceiptFromResult } from "../../lib/mt5/atiCostEvidence.js";
 const source = readFileSync(new URL("../mt5.ts", import.meta.url), "utf8");
@@ -57,7 +57,7 @@ const compiled = ts.transpileModule(`const handler=${handler.getText(tree)};`, {
 }).outputText;
 async function run(
   forward: () => Promise<unknown>,
-  { bridged = true, owned = true, awaiting = true, status = "FILLED", action = "PLACE_MARKET", mt5Ticket = "123" as string | undefined } = {},
+  { bridged = true, owned = true, awaiting = true, status = "FILLED", action = "PLACE_MARKET", mt5Ticket = "123" as string | undefined, mt5Retcode = undefined as number | undefined } = {},
 ) {
   const cmd = {
     id: 1,
@@ -113,6 +113,7 @@ async function run(
     "mt5CommandsTable",
     "arxLiveCommandsTable",
     "normalizeTerminalResultEvidence",
+    "refusalIsAmbiguous",
     "atiCostReceiptFromResult",
     "and",
     "eq",
@@ -125,6 +126,7 @@ async function run(
     mt5CommandsTable,
     arxLiveCommandsTable,
     normalizeTerminalResultEvidence,
+    refusalIsAmbiguous,
     atiCostReceiptFromResult,
     () => true,
     () => true,
@@ -150,6 +152,7 @@ async function run(
         commandId: 1,
         status,
         ...(mt5Ticket !== undefined ? { mt5Ticket } : {}),
+        ...(mt5Retcode !== undefined ? { mt5Retcode } : {}),
         filledLotSize: 0.1,
         fillPrice: 1.1,
       },
@@ -291,4 +294,17 @@ test("a pending placement with an order ticket marks the draft PLACED with that 
   assert.equal(reply.updates.length, 2);
   assert.equal(reply.updates[1]!.pendingStatus, "PLACED");
   assert.equal(reply.updates[1]!.mt5OrderTicket, "777");
+});
+
+test("a rejection whose trade code cannot rule out an execution is unresolved, not failed", async () => {
+  for (const mt5Retcode of [10008, 10009, 10010, 10011, 10012, 10028, 10031]) {
+    const reply = await run(async () => ({ ok: true }), { bridged: false, status: "REJECTED", mt5Ticket: "0", mt5Retcode });
+    const row = reply.updates[0]!;
+    assert.deepEqual([row.status, row.failedAt, row.completedAt, row.fillPrice, row.filledLotSize], ["LIVE_UNKNOWN", null, null, null, null], String(mt5Retcode));
+  }
+  for (const mt5Retcode of [10006, 10019, undefined]) {
+    const row = (await run(async () => ({ ok: true }), { bridged: false, status: "REJECTED", mt5Ticket: "0", mt5Retcode })).updates[0]!;
+    assert.equal(row.status, "REJECTED", String(mt5Retcode));
+    assert.ok(row.failedAt instanceof Date);
+  }
 });
