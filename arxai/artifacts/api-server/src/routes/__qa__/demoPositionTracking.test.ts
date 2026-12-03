@@ -23,6 +23,7 @@ import { applyOwnPositionSnapshot } from "../../lib/mt5/executionReconciler.js";
 import { DEMO_ABSENCE_POLICY, ingestOwnDemoSnapshot, resetDemoAbsenceForTests } from "../../lib/mt5/ownDemoSnapshot.js";
 import { buildRiskContext, loadTradingActivity } from "../../lib/riskGovernor/enforce.js";
 import { loadDemoCloses, valueDemoCloses } from "../../lib/riskGovernor/demoCloses.js";
+import { unroundedVolume } from "../../lib/positions/reportedVolume.js";
 import { loadGuardianFacts, reconcilePosition } from "../../lib/positionGuardian/reconcile.js";
 
 const EMAIL = "qa+demo-tracking@arx.test";
@@ -305,4 +306,23 @@ test("demo close valuation: evidence order and direction", () => {
   assert.deepEqual(one({ stopLoss: null }), [null, "UNKNOWN"]);
   assert.deepEqual(one({ fills: [{ at, lots: 2, price: 90 }] }, () => null), [null, "UNKNOWN"]);
   assert.deepEqual(one({ fills: [{ at, lots: 2, price: 90 }], lastReported: -3 }, () => null), [-3, "LAST_REPORTED"]);
+});
+
+test("a size the EA rounds to two decimals is the size that filled, never 0 lots", async () => {
+  await seedEntry({ payload: { symbol: "Volatility 75 Index", side: "BUY", lotSize: 0.003 }, fillVolume: 0.003 });
+  const p = (lot: number) => eaPosition({ symbol: "Volatility 75 Index", entry: 300000, sl: 0, tp: 0, lot });
+  await sync([p(0)]);
+  assert.ok(Math.abs((await rows())[0]!.lotSize - 0.003) < 1e-6);
+  await seedClose(300001, 0.001, { payload: { ticket: TICKET, lotSize: 0.001 } });
+  await sync([p(0)]);
+  assert.ok(Math.abs((await rows())[0]!.lotSize - 0.002) < 1e-6, "what ARX closed is taken off");
+});
+
+test("reported volume: only a rounding of a known size is replaced", () => {
+  assert.equal(unroundedVolume(0, [0.001]), 0.001);
+  assert.equal(unroundedVolume(0.01, [0.006]), 0.006);
+  assert.equal(unroundedVolume(0.1, [0.2]), 0.1, "a real change is taken as reported");
+  assert.equal(unroundedVolume(0.104, [0.1]), 0.104, "a precise report is never replaced");
+  assert.equal(unroundedVolume(0, [null, 0.05]), 0.05, "an open position is never 0 lots");
+  assert.equal(unroundedVolume(0, []), 0);
 });

@@ -1977,7 +1977,9 @@ async function ingestActualSnapshot(volume: number, reported?: unknown[]) {
     await import("../../positions/ticketAccount.js");
   const { readLiveRowsByTicket } =
     await import("../../positions/livePositionByTicket.js");
+  const { unroundedVolume } = await import("../../positions/reportedVolume.js");
   const dependencies = {
+    unroundedVolume,
     chooseSnapshotRow,
     connectionAccount,
     sameBrokerAccountRef,

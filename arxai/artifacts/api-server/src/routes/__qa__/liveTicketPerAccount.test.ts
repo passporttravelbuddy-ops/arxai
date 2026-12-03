@@ -173,6 +173,26 @@ test("the Position Guardian judges each account against its own entry", async ()
   ], "broker stops 1.09 and 1.25 are each wider than their own governed stop");
 });
 
+test("a listed position whose volume cannot be stored is present, never counted absent", async () => {
+  await push("a", [position()]);
+  const r = await push("a", [position({ volume: "n/a" })]);
+  assert.equal(r.upserts, 0);
+  const a = await rowOf(bridge.a);
+  assert.deepEqual([a.volume, a.brokerAbsentSnapshotCount], [0.1, 0]);
+});
+
+test("a live size the EA rounds to 0.00 is the size that filled", async () => {
+  const c = await close();
+  const [cmd] = await db.select().from(arxLiveCommandsTable).where(eq(arxLiveCommandsTable.userId, userId));
+  assert.ok(c && cmd, "fixture: a command row to turn into the opening fill");
+  await db.update(arxLiveCommandsTable).set({ commandType: "PLACE_LIVE_MARKET_ORDER", status: "LIVE_FILLED", brokerTicket: T,
+    executedVolume: 0.003, bridgeConnectionId: bridge.a, accountLogin: "100", brokerServer: "QA Broker" }).where(eq(arxLiveCommandsTable.id, cmd!.id));
+  await push("a", [position({ volume: 0 })]);
+  assert.equal((await rowOf(bridge.a)).volume, 0.003);
+  await push("a", [position({ volume: 0 })]);
+  assert.equal((await rowOf(bridge.a)).volume, 0.003);
+});
+
 test("on the old key the second account's row is refused and reported, never written over the first", async () => {
   await db.execute(sql`create unique index arx_live_positions_user_ticket_uq on arx_live_positions (user_id, broker_ticket)`);
   try {

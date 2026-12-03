@@ -27,6 +27,7 @@ import {
 } from "@workspace/db/schema";
 import { and, desc, eq, inArray, isNotNull, ne } from "drizzle-orm";
 import { demoCommandAccount, sameBrokerAccountRef, type BrokerAccountRef } from "../positions/ticketAccount.js";
+import { unroundedVolume } from "../positions/reportedVolume.js";
 import { writeActionTimeline } from "../tradeAction/timeline.js";
 import { notifyAction } from "../tradeAction/notifications.js";
 import { humanize } from "../tradeAction/create.js";
@@ -635,6 +636,7 @@ export async function applyOwnPositionSnapshot(userId: number,
       ticket: demoPositionColumns.brokerPositionId,
       status: demoPositionColumns.status,
       direction: demoPositionColumns.direction,
+      lotSize: demoPositionColumns.lotSize,
     },
     { where: eq(demoPositionColumns.userId, userId) },
   );
@@ -648,7 +650,7 @@ export async function applyOwnPositionSnapshot(userId: number,
     id: mt5DemoCommandsTable.id, t: mt5DemoCommandsTable.brokerTicket, status: mt5DemoCommandsTable.status,
     commandType: mt5DemoCommandsTable.commandType, payload: mt5DemoCommandsTable.payload,
     bridgeConnectionId: mt5DemoCommandsTable.bridgeConnectionId, accountLogin: mt5DemoCommandsTable.accountLogin,
-    routedViaMaster: mt5DemoCommandsTable.routedViaMaster,
+    routedViaMaster: mt5DemoCommandsTable.routedViaMaster, fillVolume: mt5DemoCommandsTable.fillVolume,
   }).from(mt5DemoCommandsTable).where(and(
     eq(mt5DemoCommandsTable.userId, userId),
     inArray(mt5DemoCommandsTable.status, ["FILLED_DEMO", "PLACED_DEMO"]),
@@ -680,6 +682,20 @@ export async function applyOwnPositionSnapshot(userId: number,
     }).where(and(eq(mt5DemoCommandsTable.id, row.id), eq(mt5DemoCommandsTable.status, "PLACED_DEMO")));
     row.status = "FILLED_DEMO";
   }
+  // What ARX already closed of these positions, so a rounded size can be told
+  // from a real change (positions/reportedVolume.ts).
+  const closes = entries.some((e) => e.status === "FILLED_DEMO") ? await db.select({
+    payload: mt5DemoCommandsTable.payload, fillVolume: mt5DemoCommandsTable.fillVolume,
+    bridgeConnectionId: mt5DemoCommandsTable.bridgeConnectionId, accountLogin: mt5DemoCommandsTable.accountLogin,
+    routedViaMaster: mt5DemoCommandsTable.routedViaMaster,
+  }).from(mt5DemoCommandsTable).where(and(
+    eq(mt5DemoCommandsTable.userId, userId), eq(mt5DemoCommandsTable.status, "FILLED_DEMO"),
+    eq(mt5DemoCommandsTable.commandType, "CLOSE_POSITION"))) : [];
+  const closedLots = (ticket: string): number => closes.filter((c) => {
+    const x = (c.payload ?? {}) as Record<string, unknown>;
+    return String(x["ticket"] ?? x["positionTicket"] ?? "") === ticket
+      && (account == null || sameBrokerAccountRef(demoCommandAccount(c), account) !== false);
+  }).reduce((t, c) => t + (c.fillVolume ?? 0), 0);
   let refreshed = 0;
   for (const p of positions) {
     const ticket = String(p.ticket);
@@ -690,6 +706,8 @@ export async function applyOwnPositionSnapshot(userId: number,
     const brokerProfit = typeof p.profit === "number" && Number.isFinite(p.profit) ? p.profit : null;
     const row = tracked.get(ticket);
     const governed = entries.filter((e) => e.t === ticket && e.status === "FILLED_DEMO");
+    const own = governed.find((e) => matches(e, p));
+    const lots = unroundedVolume(p.lot, [own?.fillVolume != null ? own.fillVolume - closedLots(ticket) : null, row?.lotSize]);
     if (!row) {
       if (!governed.some((e) => matches(e, p)) || !p.symbol || (side !== "BUY" && side !== "SELL")) continue;
       await demoPositionWriter.insert(
@@ -698,7 +716,7 @@ export async function applyOwnPositionSnapshot(userId: number,
           brokerPositionId: ticket,
           symbol: p.symbol,
           direction: side,
-          lotSize: p.lot,
+          lotSize: lots,
           entryPrice: p.entry ?? 0,
           stopLoss,
           takeProfit,
@@ -721,7 +739,7 @@ export async function applyOwnPositionSnapshot(userId: number,
       // ARX close is not (this list may predate it).
       if (!governed.some((e) => matches(e, p)) || !(await lastEventIsAbsence(row.id))) continue;
       await demoPositionWriter.update(
-        { status: "OPEN", closedAt: null, lotSize: p.lot, stopLoss, takeProfit, unrealizedProfitLoss: brokerProfit, lastSyncedAt: now, updatedAt: now },
+        { status: "OPEN", closedAt: null, lotSize: lots, stopLoss, takeProfit, unrealizedProfitLoss: brokerProfit, lastSyncedAt: now, updatedAt: now },
         and(eq(demoPositionColumns.id, row.id), eq(demoPositionColumns.userId, userId)),
       );
       await db.insert(positionEventsTable).values({ userId, livePositionId: row.id, eventType: "REAPPEARED", severity: "WARN",
@@ -731,7 +749,7 @@ export async function applyOwnPositionSnapshot(userId: number,
     }
     await demoPositionWriter.update(
       {
-        lotSize: p.lot,
+        lotSize: lots,
         stopLoss,
         takeProfit,
         unrealizedProfitLoss: brokerProfit,
