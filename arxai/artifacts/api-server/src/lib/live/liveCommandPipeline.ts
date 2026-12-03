@@ -90,6 +90,7 @@ import {
 // helpers, so a static value import here would create an init cycle.
 import type { ReconciliationRunRowLike } from "./unknownReconciler.js";
 import { explainMt5Retcode } from "../mt5/mt5Retcodes.js";
+import { unversionedOutcome } from "../mt5/terminalResultEvidence.js";
 import { getMyArming } from "./liveArming.js";
 import {
   CANCEL_LIVE_PENDING_ORDER, MODIFY_LIVE_PENDING_ORDER, PENDING_CONTROL_COMMAND_TYPES, PENDING_CONTROL_EA_ACTION,
@@ -5525,6 +5526,7 @@ export async function recordLiveCommandResult(args: {
   };
 
   const reportFingerprint = executionReportFingerprint(reportedEvidence);
+  const reportedByEa = args.outcome;
   // Bounded local scheduling avoids spending pool slots waiting on this same
   // command. This is not acceptance: no reply succeeds before its own commit.
   const weightBytes = Buffer.byteLength(JSON.stringify(reportedEvidence)) + Buffer.byteLength(args.commandId);
@@ -5568,6 +5570,8 @@ export async function recordLiveCommandResult(args: {
         applied: false as const,
       };
     }
+    if (!args.terminalResultEvidence)
+      args = { ...args, outcome: unversionedOutcome(reportedByEa, args.mt5Retcode, row.commandType) };
     if (row.status === "LIVE_ACKNOWLEDGED" || row.status === "LIVE_PARTIALLY_FILLED") {
       const prior = await tx.execute(sql`select payload->'terminalResultEvidence' as evidence from execution_events
         where command_id=${row.id} and payload->>'applied'='true' and payload ? 'terminalResultEvidence'

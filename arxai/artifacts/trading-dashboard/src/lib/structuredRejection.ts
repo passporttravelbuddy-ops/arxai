@@ -609,9 +609,9 @@ const RETCODE_USER_COPY: Record<RetcodeCategory, CodeMeta> = {
     suggestedFix: "Either AutoTrading is switched off in the MT5 terminal, or the broker has this instrument disabled. If it's your terminal, turn the 'Algo Trading' (AutoTrading) button on; otherwise pick a tradable symbol or contact the broker.",
   },
   timeout: {
-    userMessage: "The broker timed out before placing the order.",
+    userMessage: "The broker timed out. The order may or may not have been placed.",
     rejectLayer: "MT5-broker", fixableBy: "market",
-    suggestedFix: "The trade server didn't respond in time (often a connection issue). Check the MT5 terminal's connection and try again. The order was not placed.",
+    suggestedFix: "The trade server didn't respond in time (often a connection issue). Check MT5 for an open position or order before trying again.",
   },
   rejected_by_broker: {
     userMessage: "The broker rejected this order.",

@@ -867,3 +867,23 @@ it("LIVE_CANCELLED is never applied to a command that is not a pending cancel", 
   assert.equal(reply.ok, true);
   assert.equal((await db.select().from(commands))[0]!.status, "SENT_TO_MT5_LIVE");
 });
+
+// A report its own trade code contradicts is unknown: the reservation is kept.
+for (const [outcome, code] of [["LIVE_REJECTED", 10012], ["LIVE_REJECTED", 10010], ["LIVE_FAILED", 10031], ["LIVE_REJECTED", 10009],
+  ["LIVE_FILLED", 10006], ["LIVE_FILLED", 10012], ["LIVE_FILLED", 10008]] as const)
+  it(`${outcome} with code ${code} is held as unknown`, async () => {
+    if (code === 10008) await db.update(commands).set({ commandType: "PLACE_LIVE_MARKET_ORDER" });
+    await recordLiveCommandResult({ ...report(), outcome, mt5Retcode: code, ...(outcome === "LIVE_FILLED" ? {} : { brokerTicket: null, executedVolume: null }) });
+    const { command, events: rows } = await snapshot();
+    assert.equal(command!.status, "LIVE_UNKNOWN");
+    assert.equal(command!.rejectedAt, null);
+    assert.equal(command!.filledAt, null);
+    assert.equal((rows.at(-1)!.payload as Record<string, unknown>)["reportedOutcome"], outcome, "what the EA said is kept");
+    assert.equal((await jobs())[0].reason, "OUTCOME_UNCONFIRMED");
+  });
+for (const [outcome, code, status] of [["LIVE_REJECTED", 10006, "LIVE_REJECTED"], ["LIVE_REJECTED", 10019, "LIVE_REJECTED"],
+  ["LIVE_REJECTED", null, "LIVE_REJECTED"], ["LIVE_FILLED", 10009, "LIVE_FILLED"], ["LIVE_FILLED", null, "LIVE_FILLED"]] as const)
+  it(`${outcome} with code ${code} stays ${status}`, async () => {
+    await recordLiveCommandResult({ ...report(), outcome, mt5Retcode: code, ...(outcome === "LIVE_FILLED" ? {} : { brokerTicket: null, executedVolume: null }) });
+    assert.equal((await snapshot()).command!.status, status);
+  });

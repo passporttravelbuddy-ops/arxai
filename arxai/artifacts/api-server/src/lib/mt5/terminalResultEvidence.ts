@@ -5,6 +5,28 @@ const finite = (n: unknown): n is number => typeof n === "number" && Number.isFi
 const positive = (n: unknown): n is number => finite(n) && n > 0;
 const ticket = (n: unknown): n is string => typeof n === "string" && /^[1-9]\d{0,19}$/.test(n) && BigInt(n) <= 18446744073709551615n;
 const definiteReject = (c: number) => [10004,10006,10007,10026,10027,10030,10032,10033,10034,10035,10038].includes(c) || (c>=10013&&c<=10022) || (c>=10040&&c<=10046);
+// Codes that do not prove nothing happened at the broker: placed, done, part
+// done, processing error, timed out, locked while processing, connection lost.
+const mayHaveExecuted = (c: number) => [10008,10009,10010,10011,10012,10028,10031].includes(c);
+/** A "failed" report whose own trade code cannot rule out an execution. */
+export function refusalIsAmbiguous(code: number | null | undefined): boolean {
+  return code != null && mayHaveExecuted(code);
+}
+/**
+ * An unversioned report's outcome, checked against its own trade code. EAs
+ * before the versioned evidence report anything but DONE as a rejection, and
+ * some report a fill on the trade call's return alone. A report its code
+ * contradicts is unknown: never a confident refusal (which frees the
+ * reservation), never a fill.
+ */
+export function unversionedOutcome<T extends string>(outcome: T, code: number | null | undefined, commandType: string): T | "LIVE_UNKNOWN" {
+  if (code == null) return outcome;
+  if (outcome === "LIVE_REJECTED" || outcome === "LIVE_FAILED") return refusalIsAmbiguous(code) ? "LIVE_UNKNOWN" : outcome;
+  if (outcome !== "LIVE_FILLED") return outcome;
+  const kind = terminalResultKind(commandType);
+  const placedOnly = code === 10008 && (kind === "ENTRY" || kind === "CLOSE");
+  return definiteReject(code) || placedOnly || (code !== 10008 && code !== 10009 && code !== 10010 && mayHaveExecuted(code)) ? "LIVE_UNKNOWN" : outcome;
+}
 // Exactly the market-entry actions v154 dispatches to HandleOpenMarket, plus the
 // authoritative live type. Pending/bulk/reverse actions stay outside this guarantee.
 export const TERMINAL_ENTRY_COMMAND_TYPES: readonly string[] = ["PLACE_LIVE_MARKET_ORDER","OPEN_MARKET","PLACE_MARKET_ORDER","DEMO_MARKET_ORDER"];

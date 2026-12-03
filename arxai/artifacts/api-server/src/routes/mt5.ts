@@ -2,7 +2,7 @@ import { loadNativeAccountReport } from "../lib/brokerHub/nativeAccountReportRea
 import { mt5PriceBasisEvidence } from "../lib/data/candlePriceBasisEvidence.js";
 import { mt5TickVolumeEvidence } from "../lib/data/candleVolumeEvidence.js";
 import type { Candle } from "../lib/data/types.js";
-import { normalizeTerminalResultEvidence } from "../lib/mt5/terminalResultEvidence.js";
+import { normalizeTerminalResultEvidence, refusalIsAmbiguous } from "../lib/mt5/terminalResultEvidence.js";
 import { atiCostReceiptFromResult } from "../lib/mt5/atiCostEvidence.js";
 import { projectManagementMailbox } from "../lib/mt5/managementTargetTransport.js";
 import { appendExecutionEvidence as recordExecutionEvent } from "../lib/live/executionEvidence.js";
@@ -1172,16 +1172,20 @@ router.post("/mt5/command-result", bridgeAuthPerUserOnly, async (req, res): Prom
     // Acceptance/partial claims need versioned terminal evidence; otherwise
     // unknown, exactly as the direct result route treats them.
     const unproven = !terminal && ["LIVE_ACKNOWLEDGED", "LIVE_PARTIALLY_FILLED"].includes(body.status);
-    const reportedStatus = terminal?.outcome ?? (unproven ? "LIVE_UNKNOWN" : body.status);
+    const FAILURE_STATUS_RE = /fail|error|reject|expired|not_implemented|read_only|unsupported/i;
+    // A refusal whose own trade code cannot rule out an execution (timed out,
+    // part filled, placed) is not a confirmed non-execution.
+    const ambiguous = !terminal && FAILURE_STATUS_RE.test(body.status) && refusalIsAmbiguous(mt5Retcode);
+    const reportedStatus = terminal?.outcome ?? (unproven || ambiguous ? "LIVE_UNKNOWN" : body.status);
     // Failure = the EA/broker confirms NON-execution: an explicit failure or
     // rejection, the EA's own expiry refusal (v154 EXPIRED/COMMAND_EXPIRED),
     // or a refusal to run at all (v131 EA_EXECUTION_NOT_IMPLEMENTED /
     // EA_READ_ONLY_MODE_ACTIVE, UNSUPPORTED_COMMAND). None of those is ever a
     // completion.
-    const isFailed = /fail|error|reject|expired|not_implemented|read_only|unsupported/i.test(reportedStatus);
+    const isFailed = FAILURE_STATUS_RE.test(reportedStatus);
     // Versioned reports use only actual broker evidence, never requestedVolume.
-    const fillPrice = terminal ? terminal.fillPrice : unproven ? null : num(raw["fillPrice"] ?? raw["price"] ?? rp["fillPrice"]);
-    const filledLotSize = terminal ? terminal.executedVolume : unproven ? null : num(raw["filledLotSize"] ?? raw["requestedVolume"] ?? rp["filledLotSize"]);
+    const fillPrice = terminal ? terminal.fillPrice : unproven || ambiguous ? null : num(raw["fillPrice"] ?? raw["price"] ?? rp["fillPrice"]);
+    const filledLotSize = terminal ? terminal.executedVolume : unproven || ambiguous ? null : num(raw["filledLotSize"] ?? raw["requestedVolume"] ?? rp["filledLotSize"]);
     const rawTicket = raw["mt5Ticket"] ?? raw["mt5OrderTicket"] ?? rp["mt5OrderTicket"] ?? rp["orderTicket"];
     // mt5Ticket=0 from the EA means "no ticket" (rejections) — treat 0 as null.
     const mt5OrderTicket = (rawTicket != null && String(rawTicket) !== "0") ? String(rawTicket) : null;
