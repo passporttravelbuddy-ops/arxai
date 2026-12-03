@@ -11,6 +11,8 @@
 //   replacement for any of them. A PERMIT here only means "the executor may
 //   attempt"; the pipeline can still refuse.
 
+import { resolveSession } from "../signal-intelligence/sessionIntelligence.js";
+import type { TradingSession } from "../signal-intelligence/signalIntelligence.types.js";
 import type {
   GovernorContext,
   HandshakeReadinessContext,
@@ -47,12 +49,74 @@ export interface ExecutionPermissionInput {
   openPositionsCount: number;
   maxConcurrentPositions: number;
 
+  /** Today's agent P/L in account currency; null when part of it is not known. Omitted: not checked. */
+  dailyPnlUsd?: number | null;
+  /** The agent's daily loss cap; 0 or less = no cap. */
+  maxDailyLossUsd?: number;
+  /** P/L of the last 7 days; null when part of it is not known. Omitted: not checked. */
+  weeklyPnlUsd?: number | null;
+  /** The agent's weekly loss cap; 0 or less = no cap. */
+  maxWeeklyLossUsd?: number;
+
+  /** The agent's own permissions. Omitted: not checked. */
+  permissions?: AgentPermissions;
+
   // Execution identity.
   executingUserId: number | null;
   hasMasterLiveAccess: boolean;
 
   /** Epoch ms; injected for deterministic evaluation. */
   now: number;
+}
+
+export interface AgentPermissions {
+  symbol: string;
+  setupType: string | null;
+  /** Stored jsonb: anything but a list of names is unreadable and refuses. */
+  allowedSymbols: unknown;    // empty = none (the decision engine reads it the same way)
+  allowedSessions: unknown;   // empty = any
+  allowedStrategies: unknown; // empty = any
+  newsTradingPermission: string;
+}
+
+// The settings' session names and the clock's. A name not listed here never matches.
+const SESSIONS_BY_NAME: Record<string, readonly TradingSession[]> = {
+  LONDON: ["LONDON", "LONDON_NY_OVERLAP"],
+  NEWYORK: ["NEW_YORK", "LONDON_NY_OVERLAP"],
+  NEW_YORK: ["NEW_YORK", "LONDON_NY_OVERLAP"],
+  NY: ["NEW_YORK", "LONDON_NY_OVERLAP"],
+  ASIA: ["TOKYO", "SYDNEY"],
+  TOKYO: ["TOKYO"],
+  SYDNEY: ["SYDNEY"],
+  LONDON_NY_OVERLAP: ["LONDON_NY_OVERLAP"],
+  OFF_HOURS: ["OFF_HOURS"],
+};
+
+function nameList(value: unknown): string[] | null {
+  return Array.isArray(value) && value.every((v) => typeof v === "string") ? value.map((v) => v.trim().toUpperCase()) : null;
+}
+
+/** Why the agent's own permissions refuse this entry, or null. */
+function permissionRefusal(p: AgentPermissions, newsRisk: string | undefined, now: number): [string, string] | null {
+  const symbols = nameList(p.allowedSymbols), sessions = nameList(p.allowedSessions), strategies = nameList(p.allowedStrategies);
+  if (!symbols || !sessions || !strategies) return ["AGENT_SETTINGS_UNREADABLE", "The agent's allowed symbols, sessions or strategies cannot be read."];
+  if (!symbols.includes(p.symbol.trim().toUpperCase())) return ["SYMBOL_NOT_ALLOWED", `${p.symbol} is not in the agent's allowed symbols.`];
+  if (strategies.length > 0 && !strategies.includes((p.setupType ?? "").trim().toUpperCase())) {
+    return ["STRATEGY_NOT_ALLOWED", `Setup ${p.setupType ?? "(none)"} is not in the agent's allowed strategies.`];
+  }
+  if (sessions.length > 0) {
+    const session = resolveSession(now);
+    if (!sessions.some((name) => SESSIONS_BY_NAME[name]?.includes(session))) {
+      return ["SESSION_NOT_ALLOWED", `The ${session} session is not in the agent's allowed sessions.`];
+    }
+  }
+  // CAUTION keeps the pipeline's own answer (smaller size on high risk, wait on
+  // critical). Any other value but ALLOW refuses around high-risk news.
+  if (p.newsTradingPermission !== "ALLOW" && p.newsTradingPermission !== "CAUTION"
+    && !["none", "low", "medium"].includes(newsRisk ?? "")) {
+    return ["NEWS_BLOCKED", `News risk is ${newsRisk ?? "unknown"} and the agent may not trade news.`];
+  }
+  return null;
 }
 
 export interface ExecutionPermissionVerdict {
@@ -122,6 +186,29 @@ export function evaluateExecutionPermission(
       "MAX_CONCURRENT_POSITIONS",
       `Max concurrent positions reached (${input.openPositionsCount}/${input.maxConcurrentPositions}).`,
     );
+  }
+  // The daily loss cap stops new entries. Managing and closing never pass here.
+  const lossCap = input.maxDailyLossUsd ?? 0;
+  if (input.dailyPnlUsd !== undefined && lossCap > 0) {
+    if (input.dailyPnlUsd === null || !Number.isFinite(input.dailyPnlUsd)) {
+      return block("DAILY_PNL_UNKNOWN", "Today's profit or loss is not fully known, so the agent's daily loss cap cannot be checked.");
+    }
+    if (input.dailyPnlUsd <= -lossCap) {
+      return block("DAILY_LOSS_CAP", `The agent's daily loss cap is reached (${input.dailyPnlUsd} of -${lossCap}).`);
+    }
+  }
+  const weekCap = input.maxWeeklyLossUsd ?? 0;
+  if (input.weeklyPnlUsd !== undefined && weekCap > 0) {
+    if (input.weeklyPnlUsd === null || !Number.isFinite(input.weeklyPnlUsd)) {
+      return block("WEEKLY_PNL_UNKNOWN", "The last 7 days' profit or loss is not fully known, so the agent's weekly loss cap cannot be checked.");
+    }
+    if (input.weeklyPnlUsd <= -weekCap) {
+      return block("WEEKLY_LOSS_CAP", `The agent's weekly loss cap is reached (${input.weeklyPnlUsd} of -${weekCap}).`);
+    }
+  }
+  if (input.permissions) {
+    const refusal = permissionRefusal(input.permissions, input.thesis?.newsRisk, input.now);
+    if (refusal) return block(...refusal);
   }
   if (input.thesis == null) {
     return block("NO_THESIS", "No trade thesis (no protective stop / no edge).");

@@ -355,6 +355,7 @@ export async function executeAgentDecision(
 
   // TOCTOU: re-check the kill switch immediately before dispatch.
   const killNow = await assertAgentNotKilled({
+    agentId: agent.id,
     agentKey: agent.agentKey,
     symbol: decision.symbol,
     strategy: decision.setupType ?? null,
