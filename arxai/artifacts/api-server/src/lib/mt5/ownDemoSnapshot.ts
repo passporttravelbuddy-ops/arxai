@@ -68,7 +68,8 @@ async function closeAbsentRows(
   conn: DemoSnapshotConnection, userId: number, account: BrokerAccountRef, reported: Set<string>, now: Date,
 ): Promise<number> {
   const open = (await demoPositionLedger.select(
-    { id: demoPositionColumns.id, ticket: demoPositionColumns.brokerPositionId, status: demoPositionColumns.status },
+    { id: demoPositionColumns.id, ticket: demoPositionColumns.brokerPositionId, status: demoPositionColumns.status,
+      profit: demoPositionColumns.unrealizedProfitLoss, syncedAt: demoPositionColumns.lastSyncedAt },
     { where: eq(demoPositionColumns.userId, userId) },
   )).filter((r): r is typeof r & { ticket: string } => !!r.ticket && r.status !== "CLOSED");
   for (const r of open) if (reported.has(r.ticket)) absences.delete(`${conn.id}:${r.id}`);
@@ -110,7 +111,9 @@ async function closeAbsentRows(
     closed += 1;
     await appendPositionEvent(userId, row.id, arxClosed ? "CLOSED" : "BROKER_ABSENT", arxClosed
       ? "Closed: the ARX close filled and the broker no longer lists the position."
-      : `Closed: absent from ${seen.count} position lists in a row from a connected terminal. The closing price was not reported.`);
+      : `Closed: absent from ${seen.count} position lists in a row from a connected terminal. The closing price was not reported.`,
+      // What the broker last said it was worth: the risk count's evidence, not a result.
+      { lastReportedProfit: row.profit, lastReportedAt: row.syncedAt?.toISOString() ?? null });
   }
   return closed;
 }
@@ -132,9 +135,9 @@ export async function filledDemoCloses(userId: number, account: BrokerAccountRef
   });
 }
 
-export async function appendPositionEvent(userId: number, livePositionId: number, eventType: string, message: string): Promise<void> {
+export async function appendPositionEvent(userId: number, livePositionId: number, eventType: string, message: string, newValue: Record<string, unknown> | null = null): Promise<void> {
   try {
-    await db.insert(positionEventsTable).values({ userId, livePositionId, eventType, severity: "INFO", message });
+    await db.insert(positionEventsTable).values({ userId, livePositionId, eventType, severity: "INFO", message, newValue });
   } catch (err) {
     logger.warn({ err, livePositionId, eventType }, "demo position event write failed");
   }

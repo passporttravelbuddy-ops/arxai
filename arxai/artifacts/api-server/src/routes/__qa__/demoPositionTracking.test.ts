@@ -21,6 +21,8 @@ import { hashBridgeToken } from "../meMt5Connections.js";
 import { countOpenPositions } from "../../lib/positions/openPositions.js";
 import { applyOwnPositionSnapshot } from "../../lib/mt5/executionReconciler.js";
 import { DEMO_ABSENCE_POLICY, ingestOwnDemoSnapshot, resetDemoAbsenceForTests } from "../../lib/mt5/ownDemoSnapshot.js";
+import { buildRiskContext, loadTradingActivity } from "../../lib/riskGovernor/enforce.js";
+import { loadDemoCloses, valueDemoCloses } from "../../lib/riskGovernor/demoCloses.js";
 import { loadGuardianFacts, reconcilePosition } from "../../lib/positionGuardian/reconcile.js";
 
 const EMAIL = "qa+demo-tracking@arx.test";
@@ -236,4 +238,71 @@ test("a row ARX did not open through a governed demo order is never closed by ab
 test("unscoped callers keep the old behaviour", async () => {
   await seedEntry();
   assert.equal(await applyOwnPositionSnapshot(userId, [eaPosition() as never]), 1);
+});
+
+const demoContext = () => buildRiskContext({ userId, venue: "DEMO", origin: "manual", action: "OPEN", symbol: "EURUSD", side: "BUY", lots: 0.1 }, { facts: { quote: null, halt: null } });
+async function seedClose(price: number, lots: number, over: Record<string, unknown> = {}) {
+  await seedEntry({ commandType: "CLOSE_POSITION", payload: { ticket: TICKET, lotSize: lots }, brokerTicket: String(TICKET + 50),
+    fillPrice: price, fillVolume: lots, filledAt: new Date(Date.now() - 60_000), ...over });
+}
+
+test("an ARX demo close at a loss reaches the daily loss, the streak and the trade count", async () => {
+  await db.update(mt5ConnectionTable).set({ accountCurrency: "USD" }).where(eq(mt5ConnectionTable.id, bridgeId));
+  await seedEntry();
+  await sync([eaPosition()]);
+  assert.equal((await demoContext()).daily.realizedPnl, 0);
+  await seedClose(1.095, 0.1);
+  await sync([]);
+  assert.equal((await rows())[0]!.status, "CLOSED");
+  const ctx = await demoContext();
+  assert.ok(Math.abs(ctx.daily.realizedPnl! - -50) < 0.01, `0.1 lots x 50 pips = -50 USD, got ${ctx.daily.realizedPnl}`);
+  const act = await loadTradingActivity(userId, "DEMO");
+  assert.deepEqual([act!.consecutiveLosses, act!.lastClosedWasLoss, act!.tradesToday, Math.round(act!.weekRealizedPnl)], [1, true, 1, -50]);
+});
+
+test("a position the broker closed itself counts at its last reported P/L, and is not booked as a result", async () => {
+  await seedEntry();
+  await sync([eaPosition({ profit: -42 })]);
+  const t0 = Date.now();
+  for (let i = 0; i < DEMO_ABSENCE_POLICY.requiredReliableAbsences; i++) {
+    const at = new Date(t0 + i * DEMO_ABSENCE_POLICY.minimumAbsentAgeMs);
+    await ingestOwnDemoSnapshot({ ...(await conn()), lastHeartbeat: at }, [], at);
+  }
+  const [p] = await rows();
+  assert.deepEqual([p!.status, p!.realizedProfitLoss, p!.unrealizedProfitLoss], ["CLOSED", null, null]);
+  const [c] = await loadDemoCloses(userId, "USD", new Date(0));
+  assert.deepEqual([c!.pnl, c!.basis], [-42, "LAST_REPORTED"]);
+});
+
+test("a demo close with no evidence of its result leaves today's total unknown, never zero", async () => {
+  await seedEntry({ payload: { symbol: "EURUSD", side: "BUY", lotSize: 0.1 } });
+  await db.insert(livePositionsTable).values({ userId, brokerPositionId: String(TICKET), symbol: "EURUSD", direction: "BUY", lotSize: 0.1,
+    entryPrice: 1.1, status: "CLOSED", openedAt: new Date(), closedAt: new Date() } as typeof livePositionsTable.$inferInsert);
+  assert.equal((await demoContext()).daily.realizedPnl, null);
+  assert.equal(await loadTradingActivity(userId, "DEMO"), null);
+});
+
+test("a partial demo close counts its loss while the rest stays open, and is not a second trade", async () => {
+  await seedEntry();
+  await sync([eaPosition()]);
+  await seedClose(1.095, 0.05);
+  await sync([eaPosition({ lot: 0.05 })]);
+  assert.ok(Math.abs((await demoContext()).daily.realizedPnl! - -25) < 0.01);
+  const act = await loadTradingActivity(userId, "DEMO");
+  assert.deepEqual([act!.tradesToday, act!.consecutiveLosses], [1, 0]);
+});
+
+test("demo close valuation: evidence order and direction", () => {
+  const at = new Date("2026-12-03T10:00:00Z");
+  const base = { id: 1, symbol: "X", direction: "SELL", entryPrice: 100, stopLoss: 110, closedAt: at, realized: null, lots: 2, fills: [], lastReported: null };
+  const money = (move: number, lots: number) => move * lots;
+  const one = (o: object, m: typeof money | (() => null) = money) => { const [c] = valueDemoCloses({ ...base, ...o }, m); return [c!.pnl, c!.basis]; };
+  assert.deepEqual(one({ realized: 7, lastReported: -5 }), [7, "REALIZED"]);
+  assert.deepEqual(one({ fills: [{ at, lots: 2, price: 90 }] }), [20, "CLOSE_FILLS"]);
+  assert.deepEqual(one({ fills: [{ at, lots: 1, price: 90 }], lastReported: -3 }), [7, "LAST_REPORTED"]);
+  assert.deepEqual(one({}), [-20, "LOSS_AT_STOP"]);
+  assert.deepEqual(one({ stopLoss: 95 }), [0, "LOSS_AT_STOP"], "a stop in profit is never counted as a gain");
+  assert.deepEqual(one({ stopLoss: null }), [null, "UNKNOWN"]);
+  assert.deepEqual(one({ fills: [{ at, lots: 2, price: 90 }] }, () => null), [null, "UNKNOWN"]);
+  assert.deepEqual(one({ fills: [{ at, lots: 2, price: 90 }], lastReported: -3 }, () => null), [-3, "LAST_REPORTED"]);
 });

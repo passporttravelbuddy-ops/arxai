@@ -277,6 +277,8 @@ router.get("/me/trades/summary", async (req, res) => {
 
   try {
     let openCount = 0, openPnl = 0, closedCount = 0, closedPnl = 0;
+    // Rows with no recorded P/L: a total that leaves them out is not the total.
+    let openPnlUnknown = 0, closedPnlUnknown = 0;
     if (env.accountRoutingMode === "USER_OWNED_MT5") {
       const rows = await demoPositionLedger.read({ where: eq(demoPositionColumns.userId, userId) });
       for (const r of rows) {
@@ -284,8 +286,8 @@ router.get("/me/trades/summary", async (req, res) => {
         // real open position and must not inflate openCount/openPnl.
         const confirmedOpen = r.status === "OPEN"
           && r.brokerPositionId != null && r.brokerPositionId !== "";
-        if (confirmedOpen) { openCount++; openPnl += r.unrealizedProfitLoss ?? 0; }
-        else if (r.status === "CLOSED") { closedCount++; closedPnl += r.realizedProfitLoss ?? 0; }
+        if (confirmedOpen) { openCount++; if (r.unrealizedProfitLoss == null) openPnlUnknown++; else openPnl += r.unrealizedProfitLoss; }
+        else if (r.status === "CLOSED") { closedCount++; if (r.realizedProfitLoss == null) closedPnlUnknown++; else closedPnl += r.realizedProfitLoss; }
       }
     } else {
       const rows = await db.select().from(sharedTradeAttributionTable)
@@ -295,8 +297,8 @@ router.get("/me/trades/summary", async (req, res) => {
         // confirmed it with a real mt5_position_ticket.
         const confirmedOpen = r.status === "open"
           && r.mt5PositionTicket != null && r.mt5PositionTicket !== "";
-        if (confirmedOpen) { openCount++; openPnl += r.pnl ?? 0; }
-        else if (r.status === "closed") { closedCount++; closedPnl += r.pnl ?? 0; }
+        if (confirmedOpen) { openCount++; if (r.pnl == null) openPnlUnknown++; else openPnl += r.pnl; }
+        else if (r.status === "closed") { closedCount++; if (r.pnl == null) closedPnlUnknown++; else closedPnl += r.pnl; }
       }
     }
     res.json({
@@ -304,8 +306,8 @@ router.get("/me/trades/summary", async (req, res) => {
       routingMode: env.accountRoutingMode,
       tradingMode: env.tradingMode,
       bannerLabel: env.bannerLabel,
-      openCount, openPnl: Math.round(openPnl * 100) / 100,
-      closedCount, closedPnl: Math.round(closedPnl * 100) / 100,
+      openCount, openPnl: openPnlUnknown > 0 ? null : Math.round(openPnl * 100) / 100, openPnlUnknown,
+      closedCount, closedPnl: closedPnlUnknown > 0 ? null : Math.round(closedPnl * 100) / 100, closedPnlUnknown,
       pnlIsEstimate: env.accountRoutingMode === "SHARED_MASTER_MT5",
       currentAccountMode: scope.currentAccountMode,
       modeScopeApplied: true,
