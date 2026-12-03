@@ -1,5 +1,23 @@
 # Latest Tier 1 measurement
 
+**TIER 1 NOT COMPLETE** at candidate `fe9a89786e80fc5cb47712381209a0783c05dddc` (2026-12-03).
+
+- Architecture: **0 PASS, 2 FAIL, 23 UNKNOWN** of 25. The FAILs are `risk-governor.callers`
+  and `broker-hub.contract`, on defects found at this commit (fixes open in #191 and #193).
+  UNKNOWN means only part of the changed source has been reviewed since `cc0f268d`.
+- Verification: **3/3 PASS** (types, 90/90 guards, regressions), from CI run 47058906261.
+- Operations: **5 UNKNOWN, 1 FAIL (not deployed)**; all owner actions.
+- The live-model Eleanor eval on this commit **FAILED** (run 47058911186); see the evidence limitations.
+
+[Offline dashboard](2026-12-03-fe9a8978/index.html) ·
+[CSV](2026-12-03-fe9a8978/scorecard.csv) ·
+[Metrics](2026-12-03-fe9a8978/metrics.json) ·
+[Evidence and log digests](2026-12-03-fe9a8978/evidence.json)
+
+# Previous measurement: 2026-10-26, `cc0f268d`
+
+The text below describes that commit only. It does not describe the current candidate.
+
 **TIER 1 COMPLETE — READY FOR BROKER VALIDATION** under approved Option A.
 
 - Architecture: **25/25 required gates PASS** across the five domains.

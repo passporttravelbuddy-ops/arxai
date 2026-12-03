@@ -137,6 +137,36 @@ export async function getUserLiveSnapshotMarkerMs(userId: number): Promise<numbe
   return times.length ? Math.max(...times) : null;
 }
 
+/** A trader's positions-snapshot markers, answerable per bridge. */
+export interface LiveSnapshotMarkers {
+  /** Newest marker across the live bridges, in ms, or null. */
+  latestMs: number | null;
+  /**
+   * The marker that can speak for a position on this bridge. A live bridge
+   * answers only with its own sweep (null when it never sent one): one
+   * account's sweep says nothing about another account's positions. A revoked,
+   * demo or unknown bridge sends no live sweeps, so its rows keep being judged
+   * against the newest live marker.
+   */
+  forBridge(bridgeConnectionId: number | null | undefined): number | null;
+}
+
+/** Pure: markers for a set of connections already scoped to one trader. */
+export function liveSnapshotMarkers(connections: readonly BrokerConnection[]): LiveSnapshotMarkers {
+  const own = new Map<number, number | null>();
+  for (const c of connections) if (isLiveCandidate(c)) own.set(c.id, c.lastPositionsSnapshotAt?.getTime() ?? null);
+  const times = [...own.values()].filter((t): t is number => t != null);
+  const latestMs = times.length ? Math.max(...times) : null;
+  return {
+    latestMs,
+    forBridge: (id) => (id != null && own.has(id) ? own.get(id)! : latestMs),
+  };
+}
+
+export async function getUserLiveSnapshotMarkers(userId: number): Promise<LiveSnapshotMarkers> {
+  return liveSnapshotMarkers(await listUserConnections(userId));
+}
+
 /** Connections an owner scope admits (the caller's ownership helper builds it). */
 export function listScopedConnections(scope: (userIdColumn: PgColumn) => SQL, q: ConnectionQuery = {}, reader: Reader = db): Promise<BrokerConnection[]> {
   return query([scope(mt5ConnectionTable.userId)], q, reader);

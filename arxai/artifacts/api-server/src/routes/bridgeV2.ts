@@ -163,7 +163,7 @@ router.get("/bridge/v2/commands", bridgeAuthPerUserOnly, async (req: ConnReq, re
     res.status(401).json({ ok: false, error: "BRIDGE_NOT_ATTRIBUTED" });
     return;
   }
-  const commands = await claimBridgeV2CommandsForEa(conn.userId, conn.id ?? null);
+  const commands = await claimBridgeV2CommandsForEa(conn.userId, conn.id ?? null, conn.accountType);
   res.json({ ok: true, count: commands.length, commands });
 });
 

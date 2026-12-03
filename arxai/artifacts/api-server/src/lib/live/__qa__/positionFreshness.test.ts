@@ -58,3 +58,55 @@ test("MISSING row (never synced) is only absent under a reliable snapshot", () =
   assert.equal(unreliable.freshness, "MISSING");
   assert.equal(unreliable.brokerConfirmedAbsent, false);
 });
+
+// ── Two live accounts: one account's sweep never speaks for the other ──────
+process.env["DATABASE_URL"] ??= "postgres://user:pass@127.0.0.1:1/nonexistent";
+// Imported inside each test: a top-level await here lets --test-force-exit end
+// the file before the tests below are registered.
+const load = async () => ({
+  ...(await import("../../brokerHub/connections.js")), ...(await import("../liveAccountSnapshot.js")),
+});
+const bridge = (id: number, markerMs: number | null, over: Record<string, unknown> = {}) =>
+  ({ id, status: "connected", accountType: "live", lastPositionsSnapshotAt: markerMs == null ? null : new Date(markerMs), ...over }) as never;
+const row = (id: number, bridgeConnectionId: number, lastSyncedAtMs: number) => ({
+  id, brokerTicket: String(id), symbol: "EURUSD", side: "buy", volume: 0.1, entryPrice: 1.1, currentPrice: 1.1,
+  floatingPl: -5, stopLoss: null, takeProfit: null, closedAt: null, reconcileState: null, lastSyncedAtMs, bridgeConnectionId,
+});
+
+test("markers: a live bridge answers for itself only; revoked, demo and unknown bridges use the newest live marker", async () => {
+  const { liveSnapshotMarkers } = await load();
+  const m = liveSnapshotMarkers([
+    bridge(1, NOW - 1_000), bridge(2, NOW - 600_000), bridge(3, null),
+    bridge(4, NOW, { status: "revoked" }), bridge(5, NOW, { accountType: "demo" }),
+  ]);
+  assert.equal(m.latestMs, NOW - 1_000);
+  assert.equal(m.forBridge(1), NOW - 1_000);
+  assert.equal(m.forBridge(2), NOW - 600_000);
+  assert.equal(m.forBridge(3), null);
+  for (const id of [4, 5, 99, null]) assert.equal(m.forBridge(id), NOW - 1_000);
+  assert.equal(liveSnapshotMarkers([]).forBridge(1), null);
+});
+
+test("TWO ACCOUNTS: an online account's sweep never hides an offline account's open position", async () => {
+  const { liveSnapshotMarkers, buildLiveAccountSnapshot } = await load();
+  const m = liveSnapshotMarkers([bridge(1, NOW - 1_000), bridge(2, NOW - 600_000)]);
+  const rows = [row(10, 1, NOW - 600_000), row(20, 2, NOW - 600_000)];
+  const base = { userId: 1, accountMode: "LIVE_SHARED" as never, rows, now: NOW };
+  const ids = (s: { positions: Array<{ brokerTicket?: unknown }> }) => JSON.stringify(s.positions);
+  const snap = buildLiveAccountSnapshot({ ...base, snapshotMarkerForBridge: m.forBridge });
+  assert.equal(snap.openPositionsCount, 1, "bridge 1's swept-out row is absent; bridge 2's row stays");
+  assert.match(ids(snap as never), /20/);
+  // The defect: one account-wide marker hid both.
+  assert.equal(buildLiveAccountSnapshot({ ...base, lastPositionsSnapshotAtMs: m.latestMs }).openPositionsCount, 0);
+});
+
+test("the live position screens judge each row by its own bridge", async () => {
+  const { readFileSync } = await import("node:fs");
+  const src = (p: string) => readFileSync(new URL(`../../../routes/${p}`, import.meta.url), "utf8");
+  const meLive = src("meLive.ts"), account = src("meLiveAccount.ts");
+  assert.equal(meLive.match(/snapshotMarkerForBridge: markers\.forBridge/g)?.length, 2);
+  for (const s of [meLive, account]) {
+    assert.match(s, /markers\.forBridge\((r|p)\.bridgeConnectionId\)/);
+    assert.doesNotMatch(s, /getUserLiveSnapshotMarkerMs/);
+  }
+});

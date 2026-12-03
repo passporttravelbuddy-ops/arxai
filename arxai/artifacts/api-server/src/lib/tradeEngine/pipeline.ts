@@ -320,7 +320,7 @@ async function submitPositionOp(r: BrokerClose | BrokerModify): Promise<TradeRes
   const ops = await import("../positions/governedOps.js");
   const pos = "position" in r.target
     ? r.target.position
-    : await ops.findGovernedPosition(r.userId, r.target.ticket, r.target.lots ?? null);
+    : await ops.findGovernedPosition(r.userId, r.target.ticket, r.target.lots ?? null, { venue: r.mode });
   if (!pos) return fail("NOT_AN_ARX_GOVERNED_POSITION");
   if (pos.venue !== r.mode) return fail(`POSITION_IS_${pos.venue}`);
   const op = r.intent === "CLOSE"

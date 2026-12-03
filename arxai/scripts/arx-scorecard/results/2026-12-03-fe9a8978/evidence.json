@@ -1,0 +1,293 @@
+{
+  "commit": "fe9a89786e80fc5cb47712381209a0783c05dddc",
+  "reviewer": "Claude (agent), 2026-12-03",
+  "scope": "Re-measurement of ati/candidate-review-v1 after the roadmap-to-verified pass (#170-#189).",
+  "environment": "GitHub Actions; no production access; no broker, provider or email credentials.",
+  "checks": {
+    "integration": {
+      "commit": "fe9a89786e80fc5cb47712381209a0783c05dddc",
+      "command": "pnpm run ci:integration (GitHub Actions job `integration`, isolated PostgreSQL)",
+      "environment": "GitHub Actions run 47058906261 (workflow_dispatch on ati/candidate-review-v1), disposable PostgreSQL, no provider/broker/email credentials",
+      "exit_code": 0,
+      "conclusion": "success",
+      "started_at": "2026-12-03T07:33:37Z",
+      "completed_at": "2026-12-03T07:44:12Z",
+      "log": "logs/integration.log.gz",
+      "sha256": "a97f4ea330685e65ffeed69b2df8238456828411451ce46b019715385ba8db59",
+      "raw_sha256": "2bb49a412b777966e1d70cd6b3ed989719d6c4a3e01faed42bb6e2aa2f3cf74d"
+    },
+    "full-ci": {
+      "commit": "fe9a89786e80fc5cb47712381209a0783c05dddc",
+      "command": "pnpm run ci (GitHub Actions job `ci`, after release-launcher tests, production build and schema push to a disposable DB)",
+      "environment": "GitHub Actions run 47058906261 (workflow_dispatch on ati/candidate-review-v1), disposable PostgreSQL, no provider/broker/email credentials",
+      "exit_code": 0,
+      "conclusion": "success",
+      "started_at": "2026-12-03T07:33:37Z",
+      "completed_at": "2026-12-03T08:03:49Z",
+      "log": "logs/full-ci.log.gz",
+      "sha256": "dc2eeac6fa3991739cf5f6c8d82e873b400c00b960d44b139d7fbcd15368f913",
+      "raw_sha256": "05328ee19b030e430390b4bd72c767359f66bdd62e51c9d84b366b75a3aee9de"
+    }
+  },
+  "criteria": {
+    "verification.types": {
+      "status": "PASS",
+      "checks": [
+        "full-ci"
+      ],
+      "review": "The root ci chain runs `pnpm run typecheck` (typecheck:libs, then every artifact and scripts package) at this exact commit, and the job succeeded."
+    },
+    "verification.guards": {
+      "status": "PASS",
+      "checks": [
+        "full-ci"
+      ],
+      "review": "90/90 guards passed in ci:guards at this commit. guard-fixtures: 40/40 guard self-tests passed (every guard's negative-fixture self-test, wired by #184). In scripts/src/ci, #168-#189 only add lines. Guards changed before #168 were not re-reviewed."
+    },
+    "verification.regressions": {
+      "status": "PASS",
+      "checks": [
+        "full-ci",
+        "integration"
+      ],
+      "review": "The full ci chain (including the production build, release-launcher tests and native history/renderer regressions) and the integration lane both passed at this commit with no failures to investigate. The 2026-10-26 local production-routing smoke was not repeated."
+    },
+    "risk-governor.authority": {
+      "status": "UNKNOWN",
+      "checks": [
+        "full-ci",
+        "integration"
+      ],
+      "review": "UNKNOWN: not re-attested at this commit. A partial source review (2026-12-02/03) read riskGovernor/enforce.ts and preTrade.ts changes, positionSizer.ts, tradingHalt.ts, platformSwitches.ts, pipeline.ts, positions/ledger.ts, paperVenue.ts in full, the liveCommandPipeline.ts and instantTrade deltas, the demo queue, consumer and reconciler deltas, the demo and live poll routes, all of brokerHub, and bridgeV2 ingest, egress, claim and liveness. It did NOT read most of selfTrade, the EA versions other than the parts named in the findings, positionGuardian in depth, or every changed guard. Passing guards and tests are necessary but are not the source review the rubric requires. Defects found by that review, present at this commit, with open unmerged fixes: F1 held manual closes never settle and F2 order operations check a different account than they target (#190); F3 demo payloads could make the EA act on a size or stop the governor had not judged, F4 volume-only demo orders blocked, F5 a live pending order drafted with only `entry` judged at the market quote, F6 server-only keys accepted from callers, F7 expired demo pending orders counted as exposure (#191); F8 the Bridge v2 command channel skipped the live-account, bridge-binding, signature and target-bound checks (#192); F9 one live account's sweep hid another live account's open positions (#193)."
+    },
+    "risk-governor.source": {
+      "status": "UNKNOWN",
+      "checks": [
+        "full-ci",
+        "integration"
+      ],
+      "review": "UNKNOWN: not re-attested at this commit. A partial source review (2026-12-02/03) read riskGovernor/enforce.ts and preTrade.ts changes, positionSizer.ts, tradingHalt.ts, platformSwitches.ts, pipeline.ts, positions/ledger.ts, paperVenue.ts in full, the liveCommandPipeline.ts and instantTrade deltas, the demo queue, consumer and reconciler deltas, the demo and live poll routes, all of brokerHub, and bridgeV2 ingest, egress, claim and liveness. It did NOT read most of selfTrade, the EA versions other than the parts named in the findings, positionGuardian in depth, or every changed guard. Passing guards and tests are necessary but are not the source review the rubric requires. Defects found by that review, present at this commit, with open unmerged fixes: F1 held manual closes never settle and F2 order operations check a different account than they target (#190); F3 demo payloads could make the EA act on a size or stop the governor had not judged, F4 volume-only demo orders blocked, F5 a live pending order drafted with only `entry` judged at the market quote, F6 server-only keys accepted from callers, F7 expired demo pending orders counted as exposure (#191); F8 the Bridge v2 command channel skipped the live-account, bridge-binding, signature and target-bound checks (#192); F9 one live account's sweep hid another live account's open positions (#193)."
+    },
+    "risk-governor.callers": {
+      "status": "FAIL",
+      "checks": [
+        "full-ci",
+        "integration"
+      ],
+      "review": "At this commit a supported order path can send the broker values the governor did not judge: demo payload aliases (F3) and a live pending order drafted with only `entry` (F5). Fix open in #191, not merged."
+    },
+    "risk-governor.contract": {
+      "status": "UNKNOWN",
+      "checks": [
+        "full-ci",
+        "integration"
+      ],
+      "review": "UNKNOWN: not re-attested at this commit. A partial source review (2026-12-02/03) read riskGovernor/enforce.ts and preTrade.ts changes, positionSizer.ts, tradingHalt.ts, platformSwitches.ts, pipeline.ts, positions/ledger.ts, paperVenue.ts in full, the liveCommandPipeline.ts and instantTrade deltas, the demo queue, consumer and reconciler deltas, the demo and live poll routes, all of brokerHub, and bridgeV2 ingest, egress, claim and liveness. It did NOT read most of selfTrade, the EA versions other than the parts named in the findings, positionGuardian in depth, or every changed guard. Passing guards and tests are necessary but are not the source review the rubric requires. Defects found by that review, present at this commit, with open unmerged fixes: F1 held manual closes never settle and F2 order operations check a different account than they target (#190); F3 demo payloads could make the EA act on a size or stop the governor had not judged, F4 volume-only demo orders blocked, F5 a live pending order drafted with only `entry` judged at the market quote, F6 server-only keys accepted from callers, F7 expired demo pending orders counted as exposure (#191); F8 the Bridge v2 command channel skipped the live-account, bridge-binding, signature and target-bound checks (#192); F9 one live account's sweep hid another live account's open positions (#193)."
+    },
+    "risk-governor.proof": {
+      "status": "UNKNOWN",
+      "checks": [
+        "full-ci",
+        "integration"
+      ],
+      "review": "UNKNOWN: not re-attested at this commit. A partial source review (2026-12-02/03) read riskGovernor/enforce.ts and preTrade.ts changes, positionSizer.ts, tradingHalt.ts, platformSwitches.ts, pipeline.ts, positions/ledger.ts, paperVenue.ts in full, the liveCommandPipeline.ts and instantTrade deltas, the demo queue, consumer and reconciler deltas, the demo and live poll routes, all of brokerHub, and bridgeV2 ingest, egress, claim and liveness. It did NOT read most of selfTrade, the EA versions other than the parts named in the findings, positionGuardian in depth, or every changed guard. Passing guards and tests are necessary but are not the source review the rubric requires. Defects found by that review, present at this commit, with open unmerged fixes: F1 held manual closes never settle and F2 order operations check a different account than they target (#190); F3 demo payloads could make the EA act on a size or stop the governor had not judged, F4 volume-only demo orders blocked, F5 a live pending order drafted with only `entry` judged at the market quote, F6 server-only keys accepted from callers, F7 expired demo pending orders counted as exposure (#191); F8 the Bridge v2 command channel skipped the live-account, bridge-binding, signature and target-bound checks (#192); F9 one live account's sweep hid another live account's open positions (#193)."
+    },
+    "trade-engine.authority": {
+      "status": "UNKNOWN",
+      "checks": [
+        "full-ci",
+        "integration"
+      ],
+      "review": "UNKNOWN: not re-attested at this commit. A partial source review (2026-12-02/03) read riskGovernor/enforce.ts and preTrade.ts changes, positionSizer.ts, tradingHalt.ts, platformSwitches.ts, pipeline.ts, positions/ledger.ts, paperVenue.ts in full, the liveCommandPipeline.ts and instantTrade deltas, the demo queue, consumer and reconciler deltas, the demo and live poll routes, all of brokerHub, and bridgeV2 ingest, egress, claim and liveness. It did NOT read most of selfTrade, the EA versions other than the parts named in the findings, positionGuardian in depth, or every changed guard. Passing guards and tests are necessary but are not the source review the rubric requires. Defects found by that review, present at this commit, with open unmerged fixes: F1 held manual closes never settle and F2 order operations check a different account than they target (#190); F3 demo payloads could make the EA act on a size or stop the governor had not judged, F4 volume-only demo orders blocked, F5 a live pending order drafted with only `entry` judged at the market quote, F6 server-only keys accepted from callers, F7 expired demo pending orders counted as exposure (#191); F8 the Bridge v2 command channel skipped the live-account, bridge-binding, signature and target-bound checks (#192); F9 one live account's sweep hid another live account's open positions (#193)."
+    },
+    "trade-engine.source": {
+      "status": "UNKNOWN",
+      "checks": [
+        "full-ci",
+        "integration"
+      ],
+      "review": "UNKNOWN: not re-attested at this commit. A partial source review (2026-12-02/03) read riskGovernor/enforce.ts and preTrade.ts changes, positionSizer.ts, tradingHalt.ts, platformSwitches.ts, pipeline.ts, positions/ledger.ts, paperVenue.ts in full, the liveCommandPipeline.ts and instantTrade deltas, the demo queue, consumer and reconciler deltas, the demo and live poll routes, all of brokerHub, and bridgeV2 ingest, egress, claim and liveness. It did NOT read most of selfTrade, the EA versions other than the parts named in the findings, positionGuardian in depth, or every changed guard. Passing guards and tests are necessary but are not the source review the rubric requires. Defects found by that review, present at this commit, with open unmerged fixes: F1 held manual closes never settle and F2 order operations check a different account than they target (#190); F3 demo payloads could make the EA act on a size or stop the governor had not judged, F4 volume-only demo orders blocked, F5 a live pending order drafted with only `entry` judged at the market quote, F6 server-only keys accepted from callers, F7 expired demo pending orders counted as exposure (#191); F8 the Bridge v2 command channel skipped the live-account, bridge-binding, signature and target-bound checks (#192); F9 one live account's sweep hid another live account's open positions (#193)."
+    },
+    "trade-engine.callers": {
+      "status": "UNKNOWN",
+      "checks": [
+        "full-ci",
+        "integration"
+      ],
+      "review": "UNKNOWN: not re-attested at this commit. A partial source review (2026-12-02/03) read riskGovernor/enforce.ts and preTrade.ts changes, positionSizer.ts, tradingHalt.ts, platformSwitches.ts, pipeline.ts, positions/ledger.ts, paperVenue.ts in full, the liveCommandPipeline.ts and instantTrade deltas, the demo queue, consumer and reconciler deltas, the demo and live poll routes, all of brokerHub, and bridgeV2 ingest, egress, claim and liveness. It did NOT read most of selfTrade, the EA versions other than the parts named in the findings, positionGuardian in depth, or every changed guard. Passing guards and tests are necessary but are not the source review the rubric requires. Defects found by that review, present at this commit, with open unmerged fixes: F1 held manual closes never settle and F2 order operations check a different account than they target (#190); F3 demo payloads could make the EA act on a size or stop the governor had not judged, F4 volume-only demo orders blocked, F5 a live pending order drafted with only `entry` judged at the market quote, F6 server-only keys accepted from callers, F7 expired demo pending orders counted as exposure (#191); F8 the Bridge v2 command channel skipped the live-account, bridge-binding, signature and target-bound checks (#192); F9 one live account's sweep hid another live account's open positions (#193)."
+    },
+    "trade-engine.contract": {
+      "status": "UNKNOWN",
+      "checks": [
+        "full-ci",
+        "integration"
+      ],
+      "review": "UNKNOWN: not re-attested at this commit. A partial source review (2026-12-02/03) read riskGovernor/enforce.ts and preTrade.ts changes, positionSizer.ts, tradingHalt.ts, platformSwitches.ts, pipeline.ts, positions/ledger.ts, paperVenue.ts in full, the liveCommandPipeline.ts and instantTrade deltas, the demo queue, consumer and reconciler deltas, the demo and live poll routes, all of brokerHub, and bridgeV2 ingest, egress, claim and liveness. It did NOT read most of selfTrade, the EA versions other than the parts named in the findings, positionGuardian in depth, or every changed guard. Passing guards and tests are necessary but are not the source review the rubric requires. Defects found by that review, present at this commit, with open unmerged fixes: F1 held manual closes never settle and F2 order operations check a different account than they target (#190); F3 demo payloads could make the EA act on a size or stop the governor had not judged, F4 volume-only demo orders blocked, F5 a live pending order drafted with only `entry` judged at the market quote, F6 server-only keys accepted from callers, F7 expired demo pending orders counted as exposure (#191); F8 the Bridge v2 command channel skipped the live-account, bridge-binding, signature and target-bound checks (#192); F9 one live account's sweep hid another live account's open positions (#193)."
+    },
+    "trade-engine.proof": {
+      "status": "UNKNOWN",
+      "checks": [
+        "full-ci",
+        "integration"
+      ],
+      "review": "UNKNOWN: not re-attested at this commit. A partial source review (2026-12-02/03) read riskGovernor/enforce.ts and preTrade.ts changes, positionSizer.ts, tradingHalt.ts, platformSwitches.ts, pipeline.ts, positions/ledger.ts, paperVenue.ts in full, the liveCommandPipeline.ts and instantTrade deltas, the demo queue, consumer and reconciler deltas, the demo and live poll routes, all of brokerHub, and bridgeV2 ingest, egress, claim and liveness. It did NOT read most of selfTrade, the EA versions other than the parts named in the findings, positionGuardian in depth, or every changed guard. Passing guards and tests are necessary but are not the source review the rubric requires. Defects found by that review, present at this commit, with open unmerged fixes: F1 held manual closes never settle and F2 order operations check a different account than they target (#190); F3 demo payloads could make the EA act on a size or stop the governor had not judged, F4 volume-only demo orders blocked, F5 a live pending order drafted with only `entry` judged at the market quote, F6 server-only keys accepted from callers, F7 expired demo pending orders counted as exposure (#191); F8 the Bridge v2 command channel skipped the live-account, bridge-binding, signature and target-bound checks (#192); F9 one live account's sweep hid another live account's open positions (#193)."
+    },
+    "position-guardian.authority": {
+      "status": "UNKNOWN",
+      "checks": [
+        "full-ci",
+        "integration"
+      ],
+      "review": "UNKNOWN: not re-attested at this commit. A partial source review (2026-12-02/03) read riskGovernor/enforce.ts and preTrade.ts changes, positionSizer.ts, tradingHalt.ts, platformSwitches.ts, pipeline.ts, positions/ledger.ts, paperVenue.ts in full, the liveCommandPipeline.ts and instantTrade deltas, the demo queue, consumer and reconciler deltas, the demo and live poll routes, all of brokerHub, and bridgeV2 ingest, egress, claim and liveness. It did NOT read most of selfTrade, the EA versions other than the parts named in the findings, positionGuardian in depth, or every changed guard. Passing guards and tests are necessary but are not the source review the rubric requires. Defects found by that review, present at this commit, with open unmerged fixes: F1 held manual closes never settle and F2 order operations check a different account than they target (#190); F3 demo payloads could make the EA act on a size or stop the governor had not judged, F4 volume-only demo orders blocked, F5 a live pending order drafted with only `entry` judged at the market quote, F6 server-only keys accepted from callers, F7 expired demo pending orders counted as exposure (#191); F8 the Bridge v2 command channel skipped the live-account, bridge-binding, signature and target-bound checks (#192); F9 one live account's sweep hid another live account's open positions (#193)."
+    },
+    "position-guardian.source": {
+      "status": "UNKNOWN",
+      "checks": [
+        "full-ci",
+        "integration"
+      ],
+      "review": "UNKNOWN: not re-attested at this commit. A partial source review (2026-12-02/03) read riskGovernor/enforce.ts and preTrade.ts changes, positionSizer.ts, tradingHalt.ts, platformSwitches.ts, pipeline.ts, positions/ledger.ts, paperVenue.ts in full, the liveCommandPipeline.ts and instantTrade deltas, the demo queue, consumer and reconciler deltas, the demo and live poll routes, all of brokerHub, and bridgeV2 ingest, egress, claim and liveness. It did NOT read most of selfTrade, the EA versions other than the parts named in the findings, positionGuardian in depth, or every changed guard. Passing guards and tests are necessary but are not the source review the rubric requires. Defects found by that review, present at this commit, with open unmerged fixes: F1 held manual closes never settle and F2 order operations check a different account than they target (#190); F3 demo payloads could make the EA act on a size or stop the governor had not judged, F4 volume-only demo orders blocked, F5 a live pending order drafted with only `entry` judged at the market quote, F6 server-only keys accepted from callers, F7 expired demo pending orders counted as exposure (#191); F8 the Bridge v2 command channel skipped the live-account, bridge-binding, signature and target-bound checks (#192); F9 one live account's sweep hid another live account's open positions (#193)."
+    },
+    "position-guardian.callers": {
+      "status": "UNKNOWN",
+      "checks": [
+        "full-ci",
+        "integration"
+      ],
+      "review": "UNKNOWN: not re-attested at this commit. A partial source review (2026-12-02/03) read riskGovernor/enforce.ts and preTrade.ts changes, positionSizer.ts, tradingHalt.ts, platformSwitches.ts, pipeline.ts, positions/ledger.ts, paperVenue.ts in full, the liveCommandPipeline.ts and instantTrade deltas, the demo queue, consumer and reconciler deltas, the demo and live poll routes, all of brokerHub, and bridgeV2 ingest, egress, claim and liveness. It did NOT read most of selfTrade, the EA versions other than the parts named in the findings, positionGuardian in depth, or every changed guard. Passing guards and tests are necessary but are not the source review the rubric requires. Defects found by that review, present at this commit, with open unmerged fixes: F1 held manual closes never settle and F2 order operations check a different account than they target (#190); F3 demo payloads could make the EA act on a size or stop the governor had not judged, F4 volume-only demo orders blocked, F5 a live pending order drafted with only `entry` judged at the market quote, F6 server-only keys accepted from callers, F7 expired demo pending orders counted as exposure (#191); F8 the Bridge v2 command channel skipped the live-account, bridge-binding, signature and target-bound checks (#192); F9 one live account's sweep hid another live account's open positions (#193)."
+    },
+    "position-guardian.contract": {
+      "status": "UNKNOWN",
+      "checks": [
+        "full-ci",
+        "integration"
+      ],
+      "review": "UNKNOWN: not re-attested at this commit. A partial source review (2026-12-02/03) read riskGovernor/enforce.ts and preTrade.ts changes, positionSizer.ts, tradingHalt.ts, platformSwitches.ts, pipeline.ts, positions/ledger.ts, paperVenue.ts in full, the liveCommandPipeline.ts and instantTrade deltas, the demo queue, consumer and reconciler deltas, the demo and live poll routes, all of brokerHub, and bridgeV2 ingest, egress, claim and liveness. It did NOT read most of selfTrade, the EA versions other than the parts named in the findings, positionGuardian in depth, or every changed guard. Passing guards and tests are necessary but are not the source review the rubric requires. Defects found by that review, present at this commit, with open unmerged fixes: F1 held manual closes never settle and F2 order operations check a different account than they target (#190); F3 demo payloads could make the EA act on a size or stop the governor had not judged, F4 volume-only demo orders blocked, F5 a live pending order drafted with only `entry` judged at the market quote, F6 server-only keys accepted from callers, F7 expired demo pending orders counted as exposure (#191); F8 the Bridge v2 command channel skipped the live-account, bridge-binding, signature and target-bound checks (#192); F9 one live account's sweep hid another live account's open positions (#193)."
+    },
+    "position-guardian.proof": {
+      "status": "UNKNOWN",
+      "checks": [
+        "full-ci",
+        "integration"
+      ],
+      "review": "UNKNOWN: not re-attested at this commit. A partial source review (2026-12-02/03) read riskGovernor/enforce.ts and preTrade.ts changes, positionSizer.ts, tradingHalt.ts, platformSwitches.ts, pipeline.ts, positions/ledger.ts, paperVenue.ts in full, the liveCommandPipeline.ts and instantTrade deltas, the demo queue, consumer and reconciler deltas, the demo and live poll routes, all of brokerHub, and bridgeV2 ingest, egress, claim and liveness. It did NOT read most of selfTrade, the EA versions other than the parts named in the findings, positionGuardian in depth, or every changed guard. Passing guards and tests are necessary but are not the source review the rubric requires. Defects found by that review, present at this commit, with open unmerged fixes: F1 held manual closes never settle and F2 order operations check a different account than they target (#190); F3 demo payloads could make the EA act on a size or stop the governor had not judged, F4 volume-only demo orders blocked, F5 a live pending order drafted with only `entry` judged at the market quote, F6 server-only keys accepted from callers, F7 expired demo pending orders counted as exposure (#191); F8 the Bridge v2 command channel skipped the live-account, bridge-binding, signature and target-bound checks (#192); F9 one live account's sweep hid another live account's open positions (#193)."
+    },
+    "broker-hub.authority": {
+      "status": "UNKNOWN",
+      "checks": [
+        "full-ci",
+        "integration"
+      ],
+      "review": "UNKNOWN: not re-attested at this commit. A partial source review (2026-12-02/03) read riskGovernor/enforce.ts and preTrade.ts changes, positionSizer.ts, tradingHalt.ts, platformSwitches.ts, pipeline.ts, positions/ledger.ts, paperVenue.ts in full, the liveCommandPipeline.ts and instantTrade deltas, the demo queue, consumer and reconciler deltas, the demo and live poll routes, all of brokerHub, and bridgeV2 ingest, egress, claim and liveness. It did NOT read most of selfTrade, the EA versions other than the parts named in the findings, positionGuardian in depth, or every changed guard. Passing guards and tests are necessary but are not the source review the rubric requires. Defects found by that review, present at this commit, with open unmerged fixes: F1 held manual closes never settle and F2 order operations check a different account than they target (#190); F3 demo payloads could make the EA act on a size or stop the governor had not judged, F4 volume-only demo orders blocked, F5 a live pending order drafted with only `entry` judged at the market quote, F6 server-only keys accepted from callers, F7 expired demo pending orders counted as exposure (#191); F8 the Bridge v2 command channel skipped the live-account, bridge-binding, signature and target-bound checks (#192); F9 one live account's sweep hid another live account's open positions (#193)."
+    },
+    "broker-hub.source": {
+      "status": "UNKNOWN",
+      "checks": [
+        "full-ci",
+        "integration"
+      ],
+      "review": "UNKNOWN: not re-attested at this commit. A partial source review (2026-12-02/03) read riskGovernor/enforce.ts and preTrade.ts changes, positionSizer.ts, tradingHalt.ts, platformSwitches.ts, pipeline.ts, positions/ledger.ts, paperVenue.ts in full, the liveCommandPipeline.ts and instantTrade deltas, the demo queue, consumer and reconciler deltas, the demo and live poll routes, all of brokerHub, and bridgeV2 ingest, egress, claim and liveness. It did NOT read most of selfTrade, the EA versions other than the parts named in the findings, positionGuardian in depth, or every changed guard. Passing guards and tests are necessary but are not the source review the rubric requires. Defects found by that review, present at this commit, with open unmerged fixes: F1 held manual closes never settle and F2 order operations check a different account than they target (#190); F3 demo payloads could make the EA act on a size or stop the governor had not judged, F4 volume-only demo orders blocked, F5 a live pending order drafted with only `entry` judged at the market quote, F6 server-only keys accepted from callers, F7 expired demo pending orders counted as exposure (#191); F8 the Bridge v2 command channel skipped the live-account, bridge-binding, signature and target-bound checks (#192); F9 one live account's sweep hid another live account's open positions (#193)."
+    },
+    "broker-hub.callers": {
+      "status": "UNKNOWN",
+      "checks": [
+        "full-ci",
+        "integration"
+      ],
+      "review": "UNKNOWN: not re-attested at this commit. A partial source review (2026-12-02/03) read riskGovernor/enforce.ts and preTrade.ts changes, positionSizer.ts, tradingHalt.ts, platformSwitches.ts, pipeline.ts, positions/ledger.ts, paperVenue.ts in full, the liveCommandPipeline.ts and instantTrade deltas, the demo queue, consumer and reconciler deltas, the demo and live poll routes, all of brokerHub, and bridgeV2 ingest, egress, claim and liveness. It did NOT read most of selfTrade, the EA versions other than the parts named in the findings, positionGuardian in depth, or every changed guard. Passing guards and tests are necessary but are not the source review the rubric requires. Defects found by that review, present at this commit, with open unmerged fixes: F1 held manual closes never settle and F2 order operations check a different account than they target (#190); F3 demo payloads could make the EA act on a size or stop the governor had not judged, F4 volume-only demo orders blocked, F5 a live pending order drafted with only `entry` judged at the market quote, F6 server-only keys accepted from callers, F7 expired demo pending orders counted as exposure (#191); F8 the Bridge v2 command channel skipped the live-account, bridge-binding, signature and target-bound checks (#192); F9 one live account's sweep hid another live account's open positions (#193)."
+    },
+    "broker-hub.contract": {
+      "status": "FAIL",
+      "checks": [
+        "full-ci",
+        "integration"
+      ],
+      "review": "At this commit a missing fact is not reported truthfully: with two live accounts, one account's positions sweep marks another account's unswept open positions as confirmed absent (F9). Fix open in #193, not merged."
+    },
+    "broker-hub.proof": {
+      "status": "UNKNOWN",
+      "checks": [
+        "full-ci",
+        "integration"
+      ],
+      "review": "UNKNOWN: not re-attested at this commit. A partial source review (2026-12-02/03) read riskGovernor/enforce.ts and preTrade.ts changes, positionSizer.ts, tradingHalt.ts, platformSwitches.ts, pipeline.ts, positions/ledger.ts, paperVenue.ts in full, the liveCommandPipeline.ts and instantTrade deltas, the demo queue, consumer and reconciler deltas, the demo and live poll routes, all of brokerHub, and bridgeV2 ingest, egress, claim and liveness. It did NOT read most of selfTrade, the EA versions other than the parts named in the findings, positionGuardian in depth, or every changed guard. Passing guards and tests are necessary but are not the source review the rubric requires. Defects found by that review, present at this commit, with open unmerged fixes: F1 held manual closes never settle and F2 order operations check a different account than they target (#190); F3 demo payloads could make the EA act on a size or stop the governor had not judged, F4 volume-only demo orders blocked, F5 a live pending order drafted with only `entry` judged at the market quote, F6 server-only keys accepted from callers, F7 expired demo pending orders counted as exposure (#191); F8 the Bridge v2 command channel skipped the live-account, bridge-binding, signature and target-bound checks (#192); F9 one live account's sweep hid another live account's open positions (#193)."
+    },
+    "platform-safety.authority": {
+      "status": "UNKNOWN",
+      "checks": [
+        "full-ci",
+        "integration"
+      ],
+      "review": "UNKNOWN: not re-attested at this commit. A partial source review (2026-12-02/03) read riskGovernor/enforce.ts and preTrade.ts changes, positionSizer.ts, tradingHalt.ts, platformSwitches.ts, pipeline.ts, positions/ledger.ts, paperVenue.ts in full, the liveCommandPipeline.ts and instantTrade deltas, the demo queue, consumer and reconciler deltas, the demo and live poll routes, all of brokerHub, and bridgeV2 ingest, egress, claim and liveness. It did NOT read most of selfTrade, the EA versions other than the parts named in the findings, positionGuardian in depth, or every changed guard. Passing guards and tests are necessary but are not the source review the rubric requires. Defects found by that review, present at this commit, with open unmerged fixes: F1 held manual closes never settle and F2 order operations check a different account than they target (#190); F3 demo payloads could make the EA act on a size or stop the governor had not judged, F4 volume-only demo orders blocked, F5 a live pending order drafted with only `entry` judged at the market quote, F6 server-only keys accepted from callers, F7 expired demo pending orders counted as exposure (#191); F8 the Bridge v2 command channel skipped the live-account, bridge-binding, signature and target-bound checks (#192); F9 one live account's sweep hid another live account's open positions (#193)."
+    },
+    "platform-safety.source": {
+      "status": "UNKNOWN",
+      "checks": [
+        "full-ci",
+        "integration"
+      ],
+      "review": "UNKNOWN: not re-attested at this commit. A partial source review (2026-12-02/03) read riskGovernor/enforce.ts and preTrade.ts changes, positionSizer.ts, tradingHalt.ts, platformSwitches.ts, pipeline.ts, positions/ledger.ts, paperVenue.ts in full, the liveCommandPipeline.ts and instantTrade deltas, the demo queue, consumer and reconciler deltas, the demo and live poll routes, all of brokerHub, and bridgeV2 ingest, egress, claim and liveness. It did NOT read most of selfTrade, the EA versions other than the parts named in the findings, positionGuardian in depth, or every changed guard. Passing guards and tests are necessary but are not the source review the rubric requires. Defects found by that review, present at this commit, with open unmerged fixes: F1 held manual closes never settle and F2 order operations check a different account than they target (#190); F3 demo payloads could make the EA act on a size or stop the governor had not judged, F4 volume-only demo orders blocked, F5 a live pending order drafted with only `entry` judged at the market quote, F6 server-only keys accepted from callers, F7 expired demo pending orders counted as exposure (#191); F8 the Bridge v2 command channel skipped the live-account, bridge-binding, signature and target-bound checks (#192); F9 one live account's sweep hid another live account's open positions (#193)."
+    },
+    "platform-safety.callers": {
+      "status": "UNKNOWN",
+      "checks": [
+        "full-ci",
+        "integration"
+      ],
+      "review": "UNKNOWN: not re-attested at this commit. A partial source review (2026-12-02/03) read riskGovernor/enforce.ts and preTrade.ts changes, positionSizer.ts, tradingHalt.ts, platformSwitches.ts, pipeline.ts, positions/ledger.ts, paperVenue.ts in full, the liveCommandPipeline.ts and instantTrade deltas, the demo queue, consumer and reconciler deltas, the demo and live poll routes, all of brokerHub, and bridgeV2 ingest, egress, claim and liveness. It did NOT read most of selfTrade, the EA versions other than the parts named in the findings, positionGuardian in depth, or every changed guard. Passing guards and tests are necessary but are not the source review the rubric requires. Defects found by that review, present at this commit, with open unmerged fixes: F1 held manual closes never settle and F2 order operations check a different account than they target (#190); F3 demo payloads could make the EA act on a size or stop the governor had not judged, F4 volume-only demo orders blocked, F5 a live pending order drafted with only `entry` judged at the market quote, F6 server-only keys accepted from callers, F7 expired demo pending orders counted as exposure (#191); F8 the Bridge v2 command channel skipped the live-account, bridge-binding, signature and target-bound checks (#192); F9 one live account's sweep hid another live account's open positions (#193)."
+    },
+    "platform-safety.contract": {
+      "status": "UNKNOWN",
+      "checks": [
+        "full-ci",
+        "integration"
+      ],
+      "review": "UNKNOWN: not re-attested at this commit. A partial source review (2026-12-02/03) read riskGovernor/enforce.ts and preTrade.ts changes, positionSizer.ts, tradingHalt.ts, platformSwitches.ts, pipeline.ts, positions/ledger.ts, paperVenue.ts in full, the liveCommandPipeline.ts and instantTrade deltas, the demo queue, consumer and reconciler deltas, the demo and live poll routes, all of brokerHub, and bridgeV2 ingest, egress, claim and liveness. It did NOT read most of selfTrade, the EA versions other than the parts named in the findings, positionGuardian in depth, or every changed guard. Passing guards and tests are necessary but are not the source review the rubric requires. Defects found by that review, present at this commit, with open unmerged fixes: F1 held manual closes never settle and F2 order operations check a different account than they target (#190); F3 demo payloads could make the EA act on a size or stop the governor had not judged, F4 volume-only demo orders blocked, F5 a live pending order drafted with only `entry` judged at the market quote, F6 server-only keys accepted from callers, F7 expired demo pending orders counted as exposure (#191); F8 the Bridge v2 command channel skipped the live-account, bridge-binding, signature and target-bound checks (#192); F9 one live account's sweep hid another live account's open positions (#193)."
+    },
+    "platform-safety.proof": {
+      "status": "UNKNOWN",
+      "checks": [
+        "full-ci",
+        "integration"
+      ],
+      "review": "UNKNOWN: not re-attested at this commit. A partial source review (2026-12-02/03) read riskGovernor/enforce.ts and preTrade.ts changes, positionSizer.ts, tradingHalt.ts, platformSwitches.ts, pipeline.ts, positions/ledger.ts, paperVenue.ts in full, the liveCommandPipeline.ts and instantTrade deltas, the demo queue, consumer and reconciler deltas, the demo and live poll routes, all of brokerHub, and bridgeV2 ingest, egress, claim and liveness. It did NOT read most of selfTrade, the EA versions other than the parts named in the findings, positionGuardian in depth, or every changed guard. Passing guards and tests are necessary but are not the source review the rubric requires. Defects found by that review, present at this commit, with open unmerged fixes: F1 held manual closes never settle and F2 order operations check a different account than they target (#190); F3 demo payloads could make the EA act on a size or stop the governor had not judged, F4 volume-only demo orders blocked, F5 a live pending order drafted with only `entry` judged at the market quote, F6 server-only keys accepted from callers, F7 expired demo pending orders counted as exposure (#191); F8 the Bridge v2 command channel skipped the live-account, bridge-binding, signature and target-bound checks (#192); F9 one live account's sweep hid another live account's open positions (#193)."
+    },
+    "operations.migrations": {
+      "status": "UNKNOWN",
+      "review": "Owner: production migrations are not applied by agents (AGENTS.md). See TIER1_OWNER_RUNBOOK \u00a71."
+    },
+    "operations.controls": {
+      "status": "UNKNOWN",
+      "review": "Owner: production controls are read on the deployed environment; nothing deployed from this candidate."
+    },
+    "operations.provider": {
+      "status": "UNKNOWN",
+      "review": "Owner: provider subscriptions and keys are the owner's."
+    },
+    "operations.legacy-owner": {
+      "status": "UNKNOWN",
+      "review": "Owner: TIER1_OWNER_RUNBOOK \u00a73."
+    },
+    "operations.demo-validation": {
+      "status": "UNKNOWN",
+      "review": "Owner: the 7 demo-bridge scenarios (\u00a75) and the broker-side SL close (\u00a75.1) need the owner's demo bridge."
+    },
+    "operations.deployment": {
+      "status": "FAIL",
+      "review": "Not deployed: the candidate is not on main (release PR #165 awaits owner approval) and Replit runs 2026-08-31 code."
+    }
+  },
+  "limitations": [
+    "23 architecture gates are UNKNOWN: only part of the changed source was reviewed. Two are FAIL on defects found at this commit.",
+    "Checks come from one CI run on the exact commit; logs are the job logs GitHub served, stored gzip-compressed with stored and raw SHA-256.",
+    "Operations gates are owner actions by rule.",
+    "The live-model Eleanor eval on this commit FAILED (run 47058911186: 94/97 claims verified, 0 ungrounded claims shown to the user, 1 zero-tolerance raw flag). The flagged answer said it could not verify the execution and offered to report the filled size later; the checker read that as a claimed fill. It was not re-run.",
+    "Local database suites named in the open PRs ran on a disposable PostgreSQL and are not part of this evidence."
+  ],
+  "facts": {
+    "guards": "90/90 guards passed",
+    "script_targets": "CI script targets: 412 reachable",
+    "guard_fixtures": "guard-fixtures: 40/40 guard self-tests passed",
+    "typecheck_ran": true
+  }
+}

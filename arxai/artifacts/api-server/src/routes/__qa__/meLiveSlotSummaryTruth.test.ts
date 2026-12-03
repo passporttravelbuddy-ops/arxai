@@ -34,6 +34,7 @@ mock.module("../../lib/brokerHub/connections.js", {
   namedExports: {
     ...connections,
     getUserLiveBridge: async () => ({ leverage: 100, lastHeartbeat: new Date(now - 1_000), lastPositionsSnapshotAt: twoMinAgo }),
+    getUserLiveSnapshotMarkers: async () => ({ latestMs: twoMinAgo.getTime(), forBridge: () => twoMinAgo.getTime() }),
   },
 });
 const balance = await import("../../lib/live/investorLiveBalance.js");
