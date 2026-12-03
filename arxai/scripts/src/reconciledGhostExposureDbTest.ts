@@ -15,7 +15,8 @@
 //     count IGNORED / EXTERNAL rows: owner decision 6 aligns it with the Risk
 //     Governor's UNCLOSED basis (a label is not a broker-confirmed close).
 //     Confirmed closes (closed_at stamped, incl. RECONCILED_BROKER_ABSENT)
-//     never count.
+//     never count as open positions, but a close today counts its closing P/L:
+//     a stop-out the broker executed is a loss, as the Risk Governor reads it.
 //
 // HOW IT PROVES EXCLUSION (not merely "no positions"):
 //   We seed TWO open positions for one user:
@@ -211,8 +212,8 @@ export async function run(): Promise<CiTestResultLike> {
 
     // ── Agent gate boundaries (owner decision 6) ────────────────────────────
     //   EXTERNAL: -300, closed_at NULL, reconcile_state="EXTERNAL" → counts, P/L excluded
-    //   ABSENT:   -200, closed_at SET,  RECONCILED_BROKER_ABSENT  → confirmed close: neither
-    //   CLOSED:   +50,  closed_at SET,  reconcile_state NULL      → confirmed close: neither
+    //   ABSENT:   -200, closed_at SET,  RECONCILED_BROKER_ABSENT  → not open; today's loss
+    //   CLOSED:   +50,  closed_at SET,  reconcile_state NULL      → not open; today's gain
     await db.insert(arxLivePositionsTable).values([
       { userId: user.id, bridgeConnectionId: conn.id, brokerTicket: EXTERNAL_TICKET, symbol: "EURUSD", side: "BUY",
         volume: 0.01, entryPrice: 1.05, floatingPl: -300, openedAt, closedAt: null, reconcileState: "EXTERNAL" },
@@ -276,12 +277,12 @@ export async function run(): Promise<CiTestResultLike> {
       `openPositionsCount = 3 (REAL + IGNORED + EXTERNAL; confirmed closes excluded; got ${agentPnl.openPositionsCount})`,
     );
     assert(
-      agentPnl.dailyPnlUsd === 10,
-      `dailyPnlUsd = +10 (IGNORED -500 ghost excluded; got ${agentPnl.dailyPnlUsd})`,
+      agentPnl.dailyPnlUsd === -140,
+      `dailyPnlUsd = REAL +10, ABSENT close -200, CLOSED +50 = -140 (IGNORED -500 and EXTERNAL -300 excluded; got ${agentPnl.dailyPnlUsd})`,
     );
     assert(
-      agentPnl.dailyPnlUsd !== -490,
-      "dailyPnlUsd is NOT -490 (ghost floating P/L is not summed)",
+      ![-640, -440, -940].includes(agentPnl.dailyPnlUsd),
+      "dailyPnlUsd carries no IGNORED or EXTERNAL floating P/L",
     );
   } finally {
     await cleanup();
