@@ -1,7 +1,7 @@
 // Tests for the unscoped write/read route tripwires (roadmap 2026-12-02).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { localGuardHelperNames, routerLevelGuards, findUnscopedWriteRoutes } from "./check-unscoped-write-routes.js";
+import { localGuardHelperNames, routerLevelGuards, findUnscopedWriteRoutes, unscopedWritesIn } from "./check-unscoped-write-routes.js";
 import { ownedTables, unscopedReadsIn, findUnscopedReadRoutes } from "./check-unscoped-read-routes.js";
 
 test("a helper defined above a guarded handler is not itself a guard", () => {
@@ -56,4 +56,24 @@ test("on the real tree: the integration-test runner and paper autopilot are guar
   assert.ok(!writes.some((r) => r.startsWith("integrationTests.ts")), writes.filter((r) => r.startsWith("integrationTests.ts")).join(", "));
   assert.ok(!writes.some((r) => r.startsWith("paperAutopilot.ts")));
   assert.ok(!findUnscopedReadRoutes().some((r) => r.startsWith("integrationTests.ts") || r.startsWith("paperAutopilot.ts")));
+});
+
+test("a guarded GET or a helper defined after an open write does not vouch for it", () => {
+  const code = [
+    'router.post("/open", async (req, res) => { res.json({}); });',
+    'router.get("/mine", requireUser, async (req, res) => { res.json({}); });',
+    'router.put("/open2", async (req, res) => { res.json({}); });',
+    "const uid = (req) => req.authUser?.id;",
+    'router.patch("/ok", requireUser, async (req, res) => { res.json({}); });',
+  ].join("\n");
+  assert.deepEqual(unscopedWritesIn("f.ts", code), ["f.ts POST /open", "f.ts PUT /open2"]);
+});
+
+test("a helper defined after an open read does not vouch for it", () => {
+  const code = [
+    'router.get("/leak", async (req, res) => { res.json(await db.select().from(ownedTable)); });',
+    "const uid = (req) => req.authUser?.id;",
+    'router.get("/mine", requireUser, async (req, res) => { res.json({}); });',
+  ].join("\n");
+  assert.deepEqual(unscopedReadsIn("f.ts", code, new Set(["ownedTable"])), ["f.ts GET /leak"]);
 });
