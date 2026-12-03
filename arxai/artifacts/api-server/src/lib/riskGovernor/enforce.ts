@@ -22,6 +22,7 @@ import { aiEntryPolicyReason, paperEntryPolicyReason } from "../safety/entryPoli
 import { readPaperEntryPosture } from "../safety/platformSwitches.js";
 import { classifyHeartbeatAgeMs, MT5_CLOSE_HEARTBEAT_ALLOWANCE_MS, heartbeatAllowsRiskReducingClose } from "../brokerHub/freshness.js";
 import { livePositionLedger, livePositionColumns } from "../positions/ledger.js";
+import { demoPendingExpired } from "../mt5/demoPendingOrder.js";
 import { listMyLivePendingOrders, type LivePendingOrderView } from "../live/livePendingOrders.js";
 import { readOpenPositions, RISK_COUNT_BASIS } from "../positions/openPositions.js";
 import { db } from "@workspace/db";
@@ -584,6 +585,7 @@ async function loadBrokerFacts(intent: TradeIntent, opts: EnforceOptions, now: D
       const lots = Number(p["lotSize"]);
       if ((side !== "BUY" && side !== "SELL") || !Number.isFinite(lots)) continue;
       if (!isLiveQueueRow(c.status, c.createdAt, now)) continue;
+      if (c.status === "PLACED_DEMO" && demoPendingExpired(p, now.getTime())) continue;
       inFlight.push({ ref: `demo_command:${c.commandId}`, symbol: String(p["symbol"] ?? ""), side, lots, at: c.createdAt, kind: "pending" });
     }
   }

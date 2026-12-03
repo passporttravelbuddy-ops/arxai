@@ -2328,6 +2328,17 @@ async function resolveManualLivePhase(input: LiveDraftInput): Promise<string | n
   return profile.isOwnerUnrestricted ? T015_MANUAL_LIVE_PHASE : null;
 }
 
+/** Payload keys only server code stamps; a draft's caller can never set them. */
+const SERVER_ONLY_DRAFT_KEYS = new Set([
+  "allowNoStopLossThisDraft", "referencePrice", "agentAdmissionV1", "agentOwnership",
+  // Stamped by createLiveOpsDraft and the pending-order control path.
+  "killSwitchCloseBypass", "managementTargetV1", "manualClosePositionBasisV1", "pendingModifyV1",
+]);
+
+export function clientDraftPayload(raw: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(raw).filter(([key]) => !SERVER_ONLY_DRAFT_KEYS.has(key)));
+}
+
 export async function createLiveDraft(
   input: LiveDraftInput,
 ): Promise<{ ok: true; command: ArxLiveCommand } | LiveDraftRefusal> {
@@ -2373,8 +2384,7 @@ export async function createLiveDraft(
   // smuggle the bit through `payload`.
   const draftPayload: Record<string, unknown> = (() => {
     const raw = (input.payload ?? {}) as Record<string, unknown>;
-    const { allowNoStopLossThisDraft: _stripped, referencePrice: _rpStripped,
-      agentAdmissionV1: _admissionStripped, agentOwnership: _ownerStripped, ...safe } = raw;
+    const safe = clientDraftPayload(raw);
     // referencePrice is set ONLY from the typed server-side argument, never
     // smuggled through client payload (stripped above).
     const withRef = typeof input.referencePrice === "number" && input.referencePrice > 0
@@ -4006,7 +4016,7 @@ export async function dispatchLiveCommand(args: { userId: number; commandId: str
       rgVirtualAccountId = va?.id ?? null;
     }
     const isPendingEntry = row.commandType === "PLACE_LIVE_PENDING_ORDER";
-    const pendingPriceRaw = (row.payload as Record<string, unknown> | null)?.["price"];
+    const pendingEntryPrice = livePendingEntryPrice(row.payload as Record<string, unknown> | null);
     // A modify names the position it changes; a null new stop means "leave
     // the stop as it is", so the resulting stop is the position's current one.
     let rgPosition: { entryPrice: number; stopLoss: number | null } | null = pendingIntent?.position ?? null;
@@ -4032,7 +4042,7 @@ export async function dispatchLiveCommand(args: { userId: number; commandId: str
       side: row.side === "BUY" || row.side === "SELL" ? row.side : null,
       lots: Number(row.requestedVolume),
       entryPrice: pendingIntent ? pendingIntent.entryPrice
-        : isPendingEntry && typeof pendingPriceRaw === "number" ? pendingPriceRaw : null,
+        : isPendingEntry ? pendingEntryPrice : null,
       stopLoss: pendingIntent ? pendingIntent.stopLoss
         : row.stopLoss ?? (rgAction === "MODIFY" ? rgPosition?.stopLoss ?? null : null),
       takeProfit: pendingIntent ? pendingIntent.takeProfit : row.takeProfit ?? null,
@@ -4967,6 +4977,18 @@ export function resolveBridgedPositionTicket(input: {
 }
 
 /**
+ * The price a live pending order is placed at: what the EA mirror sends and
+ * what the Risk Governor judges. A draft may carry it as `price` or `entry`.
+ */
+export function livePendingEntryPrice(payload: Record<string, unknown> | null | undefined): number | null {
+  for (const key of ["price", "entry"]) {
+    const v = payload?.[key];
+    if (typeof v === "number" && Number.isFinite(v) && v > 0) return v;
+  }
+  return null;
+}
+
+/**
  * Build the `payload` extras object written into the mt5_commands mirror row.
  * Extracted as a pure function so the silent-close-failure guard around
  * `positionTicket` is regression-tested without a DB. The v1.50 EA reads these
@@ -5002,7 +5024,7 @@ export function buildBridgedMt5CommandPayload(liveRow: {
   if (liveRow.commandType === "PLACE_LIVE_PENDING_ORDER") {
     const src = liveRow.payload ?? {};
     const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : null);
-    const entry = num(src["price"]) ?? num(src["entry"]);
+    const entry = livePendingEntryPrice(src);
     // Never throw here (an entry mirror must not fail after the dispatch CAS):
     // a draft that somehow lacks these reaches the EA as-is and the terminal
     // refuses it honestly (UNSUPPORTED_COMMAND / BROKER_REJECTED).

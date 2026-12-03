@@ -50,7 +50,8 @@ import {
 } from "./masterBridgeRouting.js";
 import { freezeAtiDemoConfirmationQuote } from "./atiCostEvidence.js";
 import { recordSecurityEvent } from "../security/events.js";
-import { cancelPendingTicket, normaliseDemoPendingPayload } from "./demoPendingOrder.js";
+import { cancelPendingTicket, demoPendingExpired, normaliseDemoPendingPayload } from "./demoPendingOrder.js";
+import { canonicaliseDemoPayload } from "./demoCommandPayload.js";
 import { selectExpirableSentRows } from "./demoBridgeContract.js";
 
 function maskAccountLogin(login: string | null | undefined): string | null {
@@ -93,6 +94,11 @@ export async function createDraftCommand(args: DraftCommandArgs): Promise<QueueO
   if (!isAcceptablePayload(args.payload)) {
     return { ok: false, reason: "INVALID_PAYLOAD" };
   }
+  // One size, stop, target and ticket: the governor judges exactly what the EA
+  // is served (demoCommandPayload.ts). Conflicting aliases are refused here.
+  const canonical = canonicaliseDemoPayload(args.commandType, args.payload);
+  if (!canonical.ok) return { ok: false, reason: canonical.reason };
+  args = { ...args, payload: canonical.payload };
   // Pending orders: validate against the server's MT5 order rules and shape
   // the payload the v1.32 EA reads. A cancel may only name the trader's own
   // order that is resting at the broker (PLACED_DEMO).
@@ -327,9 +333,9 @@ export async function findPlacedPendingOrder(userId: number, ticket: string): Pr
   return rows[0] ?? null;
 }
 
-/** The trader's demo pending orders resting at the broker, oldest first. */
+/** The trader's demo pending orders resting at the broker (not past their own expiration), oldest first. */
 export async function listPlacedPendingOrders(userId: number): Promise<Mt5DemoCommand[]> {
-  return db
+  const rows = await db
     .select()
     .from(mt5DemoCommandsTable)
     .where(and(
@@ -339,6 +345,7 @@ export async function listPlacedPendingOrders(userId: number): Promise<Mt5DemoCo
     ))
     .orderBy(asc(mt5DemoCommandsTable.id))
     .limit(100);
+  return rows.filter((r) => !demoPendingExpired(r.payload));
 }
 
 async function loadOwnedCommand(userId: number, commandId: string): Promise<Mt5DemoCommand | null> {
