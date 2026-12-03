@@ -135,3 +135,21 @@ export function guardianTicketForResult(args: {
   }
   return null;
 }
+
+/** What the demo EA answers when the order a cancel names does not exist. */
+export const ORDER_NOT_FOUND_REASON = "REJECTED_ORDER_NOT_FOUND";
+
+/** A PC clock may run a little off; a fill outside these bounds is dated by the server. */
+const FILL_CLOCK_SKEW_MS = 5_000;
+
+/**
+ * When a demo fill happened: the EA's own time if it could be (after the
+ * command was sent, not in the future), else the server's receive time. An
+ * unreadable time must not fail the report: the fill is real.
+ */
+export function demoFilledAt(reported: string | null | undefined, sentAt: Date | null, now: Date): Date {
+  if (!reported) return now;
+  const t = Date.parse(reported);
+  if (!Number.isFinite(t) || t > now.getTime() || (sentAt != null && t < sentAt.getTime() - FILL_CLOCK_SKEW_MS)) return now;
+  return new Date(t);
+}

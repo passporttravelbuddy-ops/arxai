@@ -46,6 +46,7 @@ import {
 } from "../lib/mt5/demoCommandReconciler.js";
 import { recordSecurityEvent } from "../lib/security/events.js";
 import { bridgeAuthPerUserOnly } from "./mt5.js";
+import { connectionAccount } from "../lib/positions/ticketAccount.js";
 import { scheduleGuardian } from "../lib/positionGuardian/reconcile.js";
 import { DEMO_BROKER_RESULT_STATUSES } from "@workspace/domain/safety-contracts/executionMode";
 import { buildDemoPollCommands, guardianTicketForResult } from "../lib/mt5/demoBridgeContract.js";
@@ -222,6 +223,7 @@ router.post("/mt5/demo-command-result", bridgeAuthPerUserOnly, async (req, res) 
     userId,
     // Only the bridge the command was sent to may report on it.
     bridgeConnectionId: conn.id,
+    reportingAccount: connectionAccount(conn),
     commandId: parsed.data.commandId,
     brokerResult: {
       status: parsed.data.status as BrokerReportedStatus,

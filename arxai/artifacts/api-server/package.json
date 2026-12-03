@@ -160,6 +160,8 @@
     "test:risk-governor-per-user-limits": "node ../../scripts/validation/run-named-tests.mjs node --import tsx --test --test-force-exit src/lib/riskGovernor/__qa__/perUserLimits.test.ts",
     "test:risk-governor-discipline": "node ../../scripts/validation/run-named-tests.mjs node --import tsx --test --test-force-exit src/lib/riskGovernor/__qa__/tradingDiscipline.test.ts",
     "test:risk-governor-journal": "node ../../scripts/validation/run-named-tests.mjs node --import tsx --test --test-force-exit src/lib/riskGovernor/__qa__/journalGovernor.test.ts",
+    "test:demo-position-tracking": "node ../../scripts/validation/run-named-tests.mjs node --import tsx --test --test-force-exit src/routes/__qa__/demoPositionTracking.test.ts",
+    "test:order-path-limits": "node ../../scripts/validation/run-named-tests.mjs node --import tsx --test --test-force-exit src/routes/__qa__/orderPathLimits.test.ts",
     "test:live-ticket-per-account": "node ../../scripts/validation/run-named-tests.mjs node --import tsx --test --test-force-exit src/routes/__qa__/liveTicketPerAccount.test.ts",
     "test:risk-governor-pipelines": "node ../../scripts/validation/run-named-tests.mjs node --import tsx --test --test-force-exit src/routes/__qa__/riskGovernorPipelines.test.ts",
     "test:risk-governor-automation": "node ../../scripts/validation/run-named-tests.mjs node --import tsx --experimental-test-module-mocks --test --test-force-exit src/routes/__qa__/riskGovernorAutomation.test.ts",

@@ -65,19 +65,14 @@ export async function runBrokerAbsenceReconcile(args: {
   const bridgeConnectionId = args.bridgeConnectionId ?? null;
   const dryRun = args.dryRun ?? !policy.enabled;
 
-  // Current snapshot reliability for the user's bridge(s). When a specific
-  // bridge is in scope use its marker; otherwise use the freshest marker the
-  // user has. A stale/missing marker => we have no reliable current broker
-  // truth, so nothing is stampable (the helper blocks every row).
+  // Current snapshot reliability, per bridge: one account's sweep says nothing
+  // about another account's rows. A stale/missing marker => no reliable current
+  // broker truth for that bridge, so none of its rows is stampable.
   const connRows = bridgeConnectionId != null
     ? [await getUserConnection(args.userId, bridgeConnectionId)].filter((c) => c != null)
     : await listUserConnections(args.userId);
-  let markerMs: number | null = null;
-  for (const c of connRows) {
-    const t = c.lastPositionsSnapshotAt ? c.lastPositionsSnapshotAt.getTime() : null;
-    if (t != null && (markerMs == null || t > markerMs)) markerMs = t;
-  }
-  const snapshotReliable = isSnapshotReliable(markerMs, policy.snapshotReliabilityWindowMs, now.getTime());
+  const markerOf = new Map(connRows.map((c) => [c.id, c.lastPositionsSnapshotAt?.getTime() ?? null]));
+  const reliableFor = (id: number) => isSnapshotReliable(markerOf.get(id) ?? null, policy.snapshotReliabilityWindowMs, now.getTime());
 
   // Open, not-yet-reconciled rows for this user (+ bridge if scoped).
   // The admin candidates report passes a query-string id through Number(); no
@@ -94,17 +89,26 @@ export async function runBrokerAbsenceReconcile(args: {
   // Pending ARX close tickets — never race the ARX-initiated close path.
   const pendingCloseTickets = new Set<string>();
   if (openRows.length > 0) {
-    const pending = await db.select({ brokerTicket: arxLiveCommandsTable.brokerTicket })
+    // A close draft names its position in the payload; the broker_ticket column
+    // stays empty until a result lands.
+    const pending = await db.select({ payload: arxLiveCommandsTable.payload })
       .from(arxLiveCommandsTable).where(and(
         eq(arxLiveCommandsTable.userId, args.userId),
         eq(arxLiveCommandsTable.commandType, "CLOSE_LIVE_POSITION"),
         inArray(arxLiveCommandsTable.status, [...PENDING_CLOSE_STATUSES]),
       ));
-    for (const p of pending) if (p.brokerTicket) pendingCloseTickets.add(p.brokerTicket);
+    for (const p of pending) {
+      const t = (p.payload as Record<string, unknown> | null)?.["brokerTicket"];
+      if (typeof t === "string" && t) pendingCloseTickets.add(t);
+    }
   }
 
-  const candidates = findBrokerAbsentGhostPositionIds(
-    openRows.map((r) => ({
+  const bridgesInScope = [...new Set(openRows.map((r) => r.bridgeConnectionId))];
+  const snapshotReliable = bridgesInScope.length > 0
+    ? bridgesInScope.every(reliableFor)
+    : bridgeConnectionId != null ? reliableFor(bridgeConnectionId) : [...markerOf.keys()].some(reliableFor);
+  const candidates = bridgesInScope.flatMap((bridgeId) => findBrokerAbsentGhostPositionIds(
+    openRows.filter((r) => r.bridgeConnectionId === bridgeId).map((r) => ({
       positionId: r.id,
       userId: r.userId,
       bridgeConnectionId: r.bridgeConnectionId,
@@ -123,10 +127,10 @@ export async function runBrokerAbsenceReconcile(args: {
       policy,
       scope: { userId: args.userId, bridgeConnectionId },
       pendingCloseTickets,
-      snapshotReliable,
+      snapshotReliable: reliableFor(bridgeId),
       snapshotComplete: true, // EA pushes the COMPLETE open-position list per sweep
     },
-  );
+  ));
 
   const blockedReasons: Record<string, number> = {};
   const candidateStates: Record<string, number> = {};

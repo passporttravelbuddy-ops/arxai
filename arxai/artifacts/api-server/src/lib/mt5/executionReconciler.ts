@@ -23,8 +23,11 @@ import {
   tradeCommandAuditLogTable,
   arxLiveCommandsTable,
   mt5DemoCommandsTable,
+  positionEventsTable,
 } from "@workspace/db/schema";
-import { and, eq, inArray, isNotNull } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, ne } from "drizzle-orm";
+import { demoCommandAccount, sameBrokerAccountRef, type BrokerAccountRef } from "../positions/ticketAccount.js";
+import { unroundedVolume } from "../positions/reportedVolume.js";
 import { writeActionTimeline } from "../tradeAction/timeline.js";
 import { notifyAction } from "../tradeAction/notifications.js";
 import { humanize } from "../tradeAction/create.js";
@@ -626,64 +629,97 @@ async function recordPartialFillEvidence(
  */
 export async function applyOwnPositionSnapshot(userId: number,
   positions: Array<{ ticket: number | string; lot: number; sl?: number | null; tp?: number | null; side?: string; symbol?: string; entry?: number; profit?: number | null }>,
-  now = new Date()): Promise<number> {
+  now = new Date(), account: BrokerAccountRef | null = null): Promise<number> {
   const rows = await demoPositionLedger.select(
     {
       id: demoPositionColumns.id,
       ticket: demoPositionColumns.brokerPositionId,
       status: demoPositionColumns.status,
+      direction: demoPositionColumns.direction,
+      lotSize: demoPositionColumns.lotSize,
     },
     { where: eq(demoPositionColumns.userId, userId) },
   );
-  const open = new Map(rows.filter((r) => r.ticket && r.status !== "CLOSED").map((r) => [r.ticket!, r.id]));
-  const known = new Set(rows.map((r) => r.ticket).filter((t): t is string => !!t));
-  const untracked = positions.map((p) => String(p.ticket)).filter((t) => !known.has(t));
+  const tracked = new Map(rows.filter((r) => r.ticket).map((r) => [r.ticket!, r]));
+  const sideOf = (p: { side?: string }) => String(p.side ?? "").toUpperCase();
+  const reported = positions.map((p) => String(p.ticket));
+  // The trader's governed entries under these tickets. A ticket is unique only
+  // within one account: an entry that went to another account is never this
+  // position, and neither is one on the other side.
+  const entries = reported.length === 0 ? [] : (await db.select({
+    id: mt5DemoCommandsTable.id, t: mt5DemoCommandsTable.brokerTicket, status: mt5DemoCommandsTable.status,
+    commandType: mt5DemoCommandsTable.commandType, payload: mt5DemoCommandsTable.payload,
+    bridgeConnectionId: mt5DemoCommandsTable.bridgeConnectionId, accountLogin: mt5DemoCommandsTable.accountLogin,
+    routedViaMaster: mt5DemoCommandsTable.routedViaMaster, fillVolume: mt5DemoCommandsTable.fillVolume,
+  }).from(mt5DemoCommandsTable).where(and(
+    eq(mt5DemoCommandsTable.userId, userId),
+    inArray(mt5DemoCommandsTable.status, ["FILLED_DEMO", "PLACED_DEMO"]),
+    inArray(mt5DemoCommandsTable.commandType, ["PLACE_MARKET_ORDER", "PLACE_PENDING_ORDER"]),
+    inArray(mt5DemoCommandsTable.brokerTicket, reported),
+  )));
+  const onAccount = (e: (typeof entries)[number]) =>
+    account == null || sameBrokerAccountRef(demoCommandAccount(e), account) !== false;
+  const matches = (e: (typeof entries)[number], p: { side?: string }) => {
+    const want = String((e.payload as Record<string, unknown> | null)?.["side"] ?? "").toUpperCase();
+    const is = sideOf(p);
+    return onAccount(e) && (want === "" || is === "" || want === is);
+  };
   // A governed demo pending order (PLACED_DEMO, an ORDER ticket) is not a
   // position. Once the broker reports a position under that ticket — MT5 opens
   // a triggered pending order's position with the order's ticket — the order
   // filled: record the fill (compare-and-swap on PLACED_DEMO) so it is tracked
   // like any governed fill below.
-  if (untracked.length > 0) {
-    const placed = await db.select({ id: mt5DemoCommandsTable.id, t: mt5DemoCommandsTable.brokerTicket })
-      .from(mt5DemoCommandsTable).where(and(
-        eq(mt5DemoCommandsTable.userId, userId), eq(mt5DemoCommandsTable.status, "PLACED_DEMO"),
-        eq(mt5DemoCommandsTable.commandType, "PLACE_PENDING_ORDER"),
-        inArray(mt5DemoCommandsTable.brokerTicket, untracked),
-      ));
-    for (const row of placed) {
-      const p = positions.find((x) => String(x.ticket) === row.t);
-      if (!p) continue;
-      await db.update(mt5DemoCommandsTable).set({
-        status: "FILLED_DEMO",
-        reason: "PENDING_ORDER_FILLED_AT_BROKER",
-        fillPrice: typeof p.entry === "number" && Number.isFinite(p.entry) && p.entry > 0 ? p.entry : null,
-        fillVolume: Number.isFinite(p.lot) && p.lot > 0 ? p.lot : null,
-        filledAt: now, terminalAt: now, updatedAt: now,
-      }).where(and(eq(mt5DemoCommandsTable.id, row.id), eq(mt5DemoCommandsTable.status, "PLACED_DEMO")));
-    }
+  for (const row of entries) {
+    if (row.status !== "PLACED_DEMO" || row.commandType !== "PLACE_PENDING_ORDER" || tracked.has(row.t!)) continue;
+    const p = positions.find((x) => String(x.ticket) === row.t);
+    if (!p || !matches(row, p)) continue;
+    await db.update(mt5DemoCommandsTable).set({
+      status: "FILLED_DEMO",
+      reason: "PENDING_ORDER_FILLED_AT_BROKER",
+      fillPrice: typeof p.entry === "number" && Number.isFinite(p.entry) && p.entry > 0 ? p.entry : null,
+      fillVolume: Number.isFinite(p.lot) && p.lot > 0 ? p.lot : null,
+      filledAt: now, terminalAt: now, updatedAt: now,
+    }).where(and(eq(mt5DemoCommandsTable.id, row.id), eq(mt5DemoCommandsTable.status, "PLACED_DEMO")));
+    row.status = "FILLED_DEMO";
   }
-  const governed = untracked.length === 0 ? new Set<string>() : new Set((await db.select({ t: mt5DemoCommandsTable.brokerTicket })
-    .from(mt5DemoCommandsTable).where(and(
-      eq(mt5DemoCommandsTable.userId, userId), eq(mt5DemoCommandsTable.status, "FILLED_DEMO"),
-      inArray(mt5DemoCommandsTable.commandType, ["PLACE_MARKET_ORDER", "PLACE_PENDING_ORDER"]),
-      inArray(mt5DemoCommandsTable.brokerTicket, untracked),
-    ))).map((r) => r.t).filter((t): t is string => !!t));
+  // What ARX already closed of these positions, so a rounded size can be told
+  // from a real change (positions/reportedVolume.ts).
+  const closes = entries.some((e) => e.status === "FILLED_DEMO") ? await db.select({
+    payload: mt5DemoCommandsTable.payload, fillVolume: mt5DemoCommandsTable.fillVolume,
+    bridgeConnectionId: mt5DemoCommandsTable.bridgeConnectionId, accountLogin: mt5DemoCommandsTable.accountLogin,
+    routedViaMaster: mt5DemoCommandsTable.routedViaMaster,
+  }).from(mt5DemoCommandsTable).where(and(
+    eq(mt5DemoCommandsTable.userId, userId), eq(mt5DemoCommandsTable.status, "FILLED_DEMO"),
+    eq(mt5DemoCommandsTable.commandType, "CLOSE_POSITION"))) : [];
+  const closedLots = (ticket: string): number => closes.filter((c) => {
+    const x = (c.payload ?? {}) as Record<string, unknown>;
+    return String(x["ticket"] ?? x["positionTicket"] ?? "") === ticket
+      && (account == null || sameBrokerAccountRef(demoCommandAccount(c), account) !== false);
+  }).reduce((t, c) => t + (c.fillVolume ?? 0), 0);
   let refreshed = 0;
   for (const p of positions) {
     const ticket = String(p.ticket);
-    const side = String(p.side ?? "").toUpperCase();
+    const side = sideOf(p);
+    // MT5 reports "no stop" / "no target" as 0; a stored 0 would read as a stop.
+    const stopLoss = p.sl != null && Number.isFinite(p.sl) && p.sl > 0 ? p.sl : null;
+    const takeProfit = p.tp != null && Number.isFinite(p.tp) && p.tp > 0 ? p.tp : null;
     const brokerProfit = typeof p.profit === "number" && Number.isFinite(p.profit) ? p.profit : null;
-    if (governed.has(ticket) && p.symbol && (side === "BUY" || side === "SELL")) {
+    const row = tracked.get(ticket);
+    const governed = entries.filter((e) => e.t === ticket && e.status === "FILLED_DEMO");
+    const own = governed.find((e) => matches(e, p));
+    const lots = unroundedVolume(p.lot, [own?.fillVolume != null ? own.fillVolume - closedLots(ticket) : null, row?.lotSize]);
+    if (!row) {
+      if (!governed.some((e) => matches(e, p)) || !p.symbol || (side !== "BUY" && side !== "SELL")) continue;
       await demoPositionWriter.insert(
         {
           userId,
           brokerPositionId: ticket,
           symbol: p.symbol,
           direction: side,
-          lotSize: p.lot,
+          lotSize: lots,
           entryPrice: p.entry ?? 0,
-          stopLoss: p.sl ?? null,
-          takeProfit: p.tp ?? null,
+          stopLoss,
+          takeProfit,
           unrealizedProfitLoss: brokerProfit,
           status: "OPEN",
           openedAt: now,
@@ -694,22 +730,52 @@ export async function applyOwnPositionSnapshot(userId: number,
       refreshed++;
       continue;
     }
-    const id = open.get(ticket);
-    if (id == null) continue;
+    // The row is another account's position when its orders all went elsewhere,
+    // or when it is on the other side.
+    if (governed.length > 0 && !governed.some((e) => matches(e, p))) continue;
+    if (side !== "" && row.direction && row.direction.toUpperCase() !== side) continue;
+    if (row.status === "CLOSED") {
+      // Only a close that rested on absence is undone by a sighting; a filled
+      // ARX close is not (this list may predate it).
+      if (!governed.some((e) => matches(e, p)) || !(await lastEventIsAbsence(row.id))) continue;
+      await demoPositionWriter.update(
+        { status: "OPEN", closedAt: null, lotSize: lots, stopLoss, takeProfit, unrealizedProfitLoss: brokerProfit, lastSyncedAt: now, updatedAt: now },
+        and(eq(demoPositionColumns.id, row.id), eq(demoPositionColumns.userId, userId)),
+      );
+      await db.insert(positionEventsTable).values({ userId, livePositionId: row.id, eventType: "REAPPEARED", severity: "WARN",
+        message: "The broker lists this position again: it was not closed." });
+      refreshed++;
+      continue;
+    }
     await demoPositionWriter.update(
       {
-        lotSize: p.lot,
-        stopLoss: p.sl ?? null,
-        takeProfit: p.tp ?? null,
+        lotSize: lots,
+        stopLoss,
+        takeProfit,
         unrealizedProfitLoss: brokerProfit,
         lastSyncedAt: now,
         updatedAt: now,
       },
-      and(eq(demoPositionColumns.id, id), eq(demoPositionColumns.userId, userId)),
+      and(eq(demoPositionColumns.id, row.id), eq(demoPositionColumns.userId, userId)),
     );
     refreshed++;
   }
   return refreshed;
+}
+
+/** A position list no longer shows this row's position (the caller holds the
+ * evidence: ownDemoSnapshot.ts). Only an open row of this trader changes. */
+export async function recordDemoPositionGone(userId: number, livePositionId: number, now: Date): Promise<void> {
+  await demoPositionWriter.update(
+    { status: "CLOSED", closedAt: now, unrealizedProfitLoss: null, updatedAt: now },
+    and(eq(demoPositionColumns.id, livePositionId), eq(demoPositionColumns.userId, userId), ne(demoPositionColumns.status, "CLOSED")),
+  );
+}
+
+async function lastEventIsAbsence(livePositionId: number): Promise<boolean> {
+  const [last] = await db.select({ type: positionEventsTable.eventType }).from(positionEventsTable)
+    .where(eq(positionEventsTable.livePositionId, livePositionId)).orderBy(desc(positionEventsTable.id)).limit(1);
+  return last?.type === "BROKER_ABSENT";
 }
 
 async function upsertLivePositionOpen(args: {

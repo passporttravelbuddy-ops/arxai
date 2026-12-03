@@ -16,7 +16,7 @@
 //
 // Mount path: /api/me/live/*
 
-import { AMBIGUOUS_TICKET_DETAIL, positionRowIdFrom, targetPositionFrom } from "../lib/positions/ticketAccount.js";
+import { AMBIGUOUS_TICKET_DETAIL, positionRowIdFrom, settledClosed, targetPositionFrom } from "../lib/positions/ticketAccount.js";
 import { findLivePositionByTicket } from "../lib/positions/livePositionByTicket.js";
 import { createAccountSnapshotScheduler } from "../lib/live/accountSnapshotScheduler.js";
 import { createSseWriter } from "../lib/perf/sseWriter.js";
@@ -82,6 +82,9 @@ import {
   toInvestorLiveBalanceWire,
 } from "../lib/live/investorLiveBalance.js";
 import { operatorRoleFromSession } from "../lib/security/adminRoleGate.js";
+
+/** 90s — comfortably longer than the EA sync cadence. */
+const STALE_POSITION_SWEEP_MS = 90_000;
 
 const router = Router();
 
@@ -513,7 +516,7 @@ router.get("/me/live/positions", requireUser, async (req, res) => {
   // are flagged "broker confirmation pending". `closedAt` (set only on a
   // broker-confirmed CLOSE command) is the single authoritative closed signal.
   // READ-ONLY — nothing is mutated or auto-closed here (ALERT_ONLY).
-  const STALE_MS = 90_000; // 90s — comfortably longer than the EA sync cadence
+  const STALE_MS = STALE_POSITION_SWEEP_MS;
   const now = Date.now();
   // Reliability is driven by the bridge's "complete sweep landed" marker
   // (last_positions_snapshot_at), stamped on EVERY ingest including an empty
@@ -594,6 +597,7 @@ router.post("/me/live/positions/:ticket/close", requireUser, async (req, res) =>
   if (!choice.ok) { res.status(409).json({ error: choice.reason, detail: AMBIGUOUS_TICKET_DETAIL, ...envelope() }); return; }
   const pos = choice.row;
   if (!pos) { res.status(404).json({ error: "POSITION_NOT_FOUND" }); return; }
+  if (settledClosed(pos)) { res.status(409).json({ error: "POSITION_ALREADY_CLOSED", ...envelope() }); return; }
 
   const draft = await draftTrade({ mode: "LIVE", kind: "OPS" }, {
     userId, commandType: "CLOSE_LIVE_POSITION",
@@ -696,6 +700,7 @@ router.post("/me/live/positions/:ticket/modify", requireUser, async (req, res) =
   if (!choice.ok) { res.status(409).json({ error: choice.reason, detail: AMBIGUOUS_TICKET_DETAIL, ...envelope() }); return; }
   const pos = choice.row;
   if (!pos) { res.status(404).json({ error: "POSITION_NOT_FOUND" }); return; }
+  if (settledClosed(pos)) { res.status(409).json({ error: "POSITION_ALREADY_CLOSED", ...envelope() }); return; }
 
   const draft = await draftTrade({ mode: "LIVE", kind: "OPS" }, {
     userId, commandType: "MODIFY_LIVE_SLTP",
@@ -1190,10 +1195,11 @@ router.get("/me/live/refresh-snapshot", requireUser, async (req, res) => {
 
   // Light reconciliation — DB open count vs bridge-reported open count.
   const dbOpenCount = posRows.length;
-  const bridgeOpenCount = conn?.lastPositionsSnapshotAt
-    ? (posRows.filter((r) => r.reconcileState !== "BROKER_ABSENT").length)
-    : dbOpenCount;
-  const ghostsDetected = Math.max(0, dbOpenCount - bridgeOpenCount);
+  // Each row is judged by its own bridge's last complete sweep. With any row
+  // whose sweep is not current, the broker's count was not read: null, not 0.
+  const sweepsCurrent = posRows.every((r) => isSnapshotReliable(markers.forBridge(r.bridgeConnectionId), STALE_POSITION_SWEEP_MS, now));
+  const ghostsDetected = sweepsCurrent ? posRows.filter((r) => (r.brokerAbsentSnapshotCount ?? 0) > 0).length : null;
+  const bridgeOpenCount = ghostsDetected == null ? null : dbOpenCount - ghostsDetected;
 
   res.json({
     ok: true,

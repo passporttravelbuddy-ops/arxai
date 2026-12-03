@@ -29,6 +29,7 @@ import { boundManagementTransportSymbol } from "../lib/selfTrade/managementTarge
 import { reportedManagementIdentity } from "../lib/selfTrade/managementConsumers.js";
 import { resolveBrokerSymbolName } from "../lib/instruments/index.js";
 import { emitLiveAccountChanged } from "../lib/live/liveAccountEventBus.js";
+import { unroundedVolume } from "../lib/positions/reportedVolume.js";
 import { chooseSnapshotRow, connectionAccount, sameBrokerAccountRef } from "../lib/positions/ticketAccount.js";
 import { readLiveRowsByTicket } from "../lib/positions/livePositionByTicket.js";
 import { scheduleGuardian } from "../lib/positionGuardian/reconcile.js";
@@ -170,7 +171,7 @@ router.post("/mt5/live-command-result", bridgeAuthPerUserOnly, async (req: AugRe
     res.status(400).json({ error: "INVALID_BODY", detail: "commandId and status required" });
     return;
   }
-  const outcome = outcomeRaw as (typeof allowedOutcomes)[number];
+  const reported = outcomeRaw as (typeof allowedOutcomes)[number];
 
   // Ownership re-check: the command must belong to this bridge's user.
   const owned = await db.select().from(arxLiveCommandsTable)
@@ -181,6 +182,11 @@ router.post("/mt5/live-command-result", bridgeAuthPerUserOnly, async (req: AugRe
     return;
   }
 
+  // This endpoint's EAs execute market orders, closes and stop/target changes
+  // only. "Filled" for a pending-order command is not a fill anyone can rely
+  // on: it is kept as unknown (reservation held) for reconciliation.
+  const unsupported = reported === "LIVE_FILLED" && /PENDING/.test(owned[0].commandType);
+  const outcome = unsupported ? "LIVE_UNKNOWN" as const : reported;
   const result = await recordLiveCommandResult({
     userId: conn.userId!,
     commandId,
@@ -274,9 +280,10 @@ async function handleLivePositionsSnapshot(req: AugReq, res: Response): Promise<
   // counts — we never fabricate a link. Used for both first-insert linkage and
   // later backfill.
   const account = connectionAccount(conn);
-  const findFillCommandId = async (ownerId: number, tkt: string): Promise<string | null> => {
+  const findFill = async (ownerId: number, tkt: string): Promise<{ commandId: string; executedVolume: number | null } | null> => {
     const fills = await db.select({
       commandId: arxLiveCommandsTable.commandId,
+      executedVolume: arxLiveCommandsTable.executedVolume,
       bridgeConnectionId: arxLiveCommandsTable.bridgeConnectionId,
       accountLogin: arxLiveCommandsTable.accountLogin,
       brokerServer: arxLiveCommandsTable.brokerServer,
@@ -288,9 +295,9 @@ async function handleLivePositionsSnapshot(req: AugReq, res: Response): Promise<
         eq(arxLiveCommandsTable.status, "LIVE_FILLED"),
       ));
     const own = fills.find((f) => sameBrokerAccountRef(f, account) === true);
-    if (own) return own.commandId;
+    if (own) return own;
     // An old fill that names no account links only when it is the only one.
-    return fills.length === 1 && sameBrokerAccountRef(fills[0]!, account) === null ? fills[0]!.commandId : null;
+    return fills.length === 1 && sameBrokerAccountRef(fills[0]!, account) === null ? fills[0]! : null;
   };
 
   // Single clock for this sweep so all absence-evidence timestamps agree.
@@ -307,18 +314,21 @@ async function handleLivePositionsSnapshot(req: AugReq, res: Response): Promise<
     const ticket = typeof ticketRaw === "string" || typeof ticketRaw === "number" ? String(ticketRaw) : null;
     const symbol = typeof p["symbol"] === "string" ? p["symbol"] : null;
     const side = typeof p["side"] === "string" ? p["side"] : null;
-    const volume = snapNumOrNull(p["volume"]);
+    const reportedVolume = snapNumOrNull(p["volume"]);
     const entryPrice = snapNumOrNull(p["entryPrice"]);
-    if (!ticket || !symbol || !side || volume == null || entryPrice == null) continue;
+    // Listed by the broker: present, even when the rest cannot be stored.
+    if (ticket) presentTickets.add(ticket);
+    if (!ticket || !symbol || !side || reportedVolume == null || entryPrice == null) continue;
     // openedAt is display-only; a bad/missing time must not drop a real
     // position, so fall back to now() on first insert.
     const openedAt = parseMt5Time(p["openedAt"] ?? p["openTime"]) ?? new Date();
-    presentTickets.add(ticket);
 
     // The same ticket can be open on another account of this trader: only this
     // account's own row is updated, never another account's.
     const existing = chooseSnapshotRow(
       await readLiveRowsByTicket({ userId: conn.userId!, ticket }), account, { symbol, side, entryPrice });
+    const fill = existing?.sourceCommandId != null && Number(existing.volume) > 0 ? null : await findFill(conn.userId!, ticket);
+    const volume = unroundedVolume(reportedVolume, [existing?.volume, fill?.executedVolume]);
 
     const common = {
       symbol,
@@ -347,8 +357,7 @@ async function handleLivePositionsSnapshot(req: AugReq, res: Response): Promise<
       // Only backfill when currently unlinked; never overwrite an existing link.
       let backfill: { sourceCommandId?: string } = {};
       if (existing.sourceCommandId == null) {
-        const linkId = await findFillCommandId(conn.userId!, ticket);
-        if (linkId) backfill = { sourceCommandId: linkId };
+        if (fill) backfill = { sourceCommandId: fill.commandId };
       }
       await livePositionWriter.update(
         { ...common, ...backfill },
@@ -360,7 +369,7 @@ async function handleLivePositionsSnapshot(req: AugReq, res: Response): Promise<
       // link exists the UI shows it as an ARX-placed live trade; with no link it
       // is honestly flagged as a broker-detected position opened outside ARX. We
       // NEVER fabricate a link — only an exact broker-ticket match counts.
-      const linkId = await findFillCommandId(conn.userId!, ticket);
+      const linkId = fill?.commandId ?? null;
       const inserted = await livePositionWriter.insertReturning({
         userId: conn.userId!,
         brokerTicket: ticket,

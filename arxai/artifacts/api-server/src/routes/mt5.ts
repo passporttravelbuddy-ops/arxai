@@ -16,7 +16,7 @@ import {
   isHeartbeatAgeSecondsFresh,
 } from "../lib/brokerHub/freshness.js";
 import { findConnectionByBridgeTokenHash, getUserActiveConnection, updateConnection, type BrokerConnectionPatch, type BrokerConnectionRecord } from "../lib/brokerHub/connections.js";
-import { applyOwnPositionSnapshot } from "../lib/mt5/executionReconciler.js";
+import { ingestOwnDemoSnapshot } from "../lib/mt5/ownDemoSnapshot.js";
 import { noteBridgeHeartbeat, scheduleGuardian } from "../lib/positionGuardian/reconcile.js";
 import { Router, type Request, type Response, type NextFunction } from "express";
 import { z } from "zod/v4";
@@ -1513,6 +1513,20 @@ router.post("/mt5/sync-account", bridgeAuthPerUserOnly, async (req, res) => {
 });
 
 // Phase 28-MT5-VPS-fix — per-user-only on all EA-facing endpoints.
+/** The trader's own demo positions from their EA's list. Never fails the EA's request. */
+async function recordOwnDemoPositions(
+  conn: BrokerConnectionRecord, positions: Parameters<typeof ingestOwnDemoSnapshot>[1], log: Request["log"],
+): Promise<number> {
+  try {
+    const r = await ingestOwnDemoSnapshot(conn, positions);
+    if (r.tracked && conn.userId != null) scheduleGuardian("DEMO", conn.userId, null, "snapshot");
+    return r.refreshed;
+  } catch (e) {
+    log.error({ err: e, bridgeConnectionId: conn.id }, "own_demo_positions_not_recorded");
+    return 0;
+  }
+}
+
 router.post("/mt5/sync-positions", bridgeAuthPerUserOnly, async (req, res) => {
   try {
     const body = Mt5SyncPositionsBody.parse(req.body);
@@ -1522,6 +1536,9 @@ router.post("/mt5/sync-positions", bridgeAuthPerUserOnly, async (req, res) => {
       positions: body.positions,
       lastSyncAt: new Date(),
     }).where(eq(mt5StateTable.id, state.id));
+    // The shipped EAs post here, not to /mt5/sync-positions-per-user: without
+    // this a filled demo order never becomes a tracked position.
+    if (syncConn) await recordOwnDemoPositions(syncConn, body.positions, req.log);
     // Task #1 — positions affect totalUserUnrealizedPnl; refresh pool.
     void (async () => {
       try {
@@ -2187,18 +2204,13 @@ router.post("/mt5/sync-positions-per-user", bridgeAuthPerUserOnly, async (req, r
       // owned by the system bridge. The snapshot is broker truth for this
       // trader's own tracked positions: refresh them, then let the Position
       // Guardian verify every governed stop against it.
-      let refreshed = 0;
-      if (conn.userId != null) {
-        try {
-          refreshed = await applyOwnPositionSnapshot(conn.userId, body.positions);
-          scheduleGuardian("DEMO", conn.userId, null, "snapshot");
-        } catch (e) {
-          req.log.warn({ err: e }, "sync_positions_per_user_own_snapshot_failed");
-        }
-      }
+      const refreshed = await recordOwnDemoPositions(conn, body.positions, req.log);
       res.json({ received: true, isMaster: false, unattributedRecorded: 0, unattributedSkipped: 0, positionsRefreshed: refreshed });
       return;
     }
+
+    // A master's owner may also hold their own governed demo orders on it.
+    await recordOwnDemoPositions(conn, body.positions, req.log);
 
     // Master path. For each reported position, check if a
     // shared_trade_attribution row exists by mt5PositionTicket. If not, the
