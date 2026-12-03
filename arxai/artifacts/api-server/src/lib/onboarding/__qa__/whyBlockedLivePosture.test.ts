@@ -18,10 +18,11 @@ import { mock, test } from "node:test";
 import assert from "node:assert/strict";
 
 type Shell = { tradingMode: "DISABLED" | "SIMULATED" | "DEMO" | "LIVE"; tradingStatus: string; notes: { sharedMasterAccountAssigned: boolean; needsReviewItems: number } };
-const state: { shell: Shell | Error; armed: boolean; liveOn: boolean } = {
+const state: { shell: Shell | Error; armed: boolean; liveOn: boolean; holds: string[] } = {
   shell: { tradingMode: "LIVE", tradingStatus: "ACTIVE", notes: { sharedMasterAccountAssigned: true, needsReviewItems: 0 } },
   armed: true,
   liveOn: true,
+  holds: [],
 };
 
 mock.module("../../../routes/meAccountShell.js", {
@@ -43,6 +44,9 @@ mock.module("../../safety/platformSwitches.js", {
     }),
   },
 });
+mock.module("../../safety/tradingHalt.js", {
+  namedExports: { venueTradingVerdict: async () => ({ allowed: state.holds.length === 0, reasons: state.holds }) },
+});
 mock.module("../../paperSession/manager.js", {
   namedExports: { preflight: async () => ({ paperTestingAllowed: true, hardBlocks: [] }), getActiveSession: async () => null },
 });
@@ -63,6 +67,7 @@ function armedLiveShared() {
   state.shell = { tradingMode: "LIVE", tradingStatus: "ACTIVE", notes: { sharedMasterAccountAssigned: true, needsReviewItems: 0 } };
   state.armed = true;
   state.liveOn = true;
+  state.holds = [];
 }
 
 test("armed LIVE_SHARED: why-blocked(ENABLE_LIVE_TRADING) says what the dashboard says, not PAPER_ONLY", async () => {
@@ -120,4 +125,17 @@ test("account mode unreadable: says it could not be read — never paper, never 
   const t = await explainTopic("is live trading disabled?", 7);
   assert.equal(t.status, "WARN");
   assert.match(t.plainEnglishExplanation, /could not be read/);
+});
+
+test("armed LIVE_SHARED with new live orders refused: says paused and why, not active", async () => {
+  armedLiveShared();
+  state.holds = ["Broker execution is in maintenance mode."];
+  try {
+    const e = await explainBlockedAction("ENABLE_LIVE_TRADING", 7);
+    assert.equal(e.livePosture.state, "LIVE_BLOCKED");
+    const said = e.plainEnglishReasons.join(" ");
+    assert.match(said, /Live trading is paused: new live orders are refused\. Broker execution is in maintenance mode\./);
+    assert.doesNotMatch(said, /Live trading is active/);
+    assert.equal((await explainTopic("why is live trading disabled", 7)).status, "BLOCK");
+  } finally { state.holds = []; }
 });

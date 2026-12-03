@@ -34,6 +34,12 @@ export interface PrecedenceInput {
    * full Phase B gate set + the new activation gate). Never grants execution.
    */
   approvedTraderBridgeAssigned?: boolean;
+  /**
+   * Why new live orders are refused right now (a stop, a closed venue or a
+   * broker operator control), or null. Wording only: it never changes the mode,
+   * the blocked reason or the can-trade flags.
+   */
+  liveEntryHoldReason?: string | null;
 }
 
 export interface PrecedenceResult {
@@ -147,7 +153,9 @@ export function computeAccountModePrecedence(
     currentAccountMode === "LIVE_SHARED"
       ? cleanBlockedReason
         ? cleanBlockedReason
-        : "Live trading is active on your shared-master allocation. Real money risk."
+        : input.liveEntryHoldReason
+          ? `Live trading is paused: new live orders are refused. ${input.liveEntryHoldReason}`
+          : "Live trading is active on your shared-master allocation. Real money risk."
       : currentAccountMode === "DEMO"
         ? "Demo mode — practice only. No real money is at risk."
         : "Paper mode — simulated orders only. No broker placement.";

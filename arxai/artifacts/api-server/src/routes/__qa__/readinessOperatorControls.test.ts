@@ -43,7 +43,7 @@ const rows: Record<string, unknown[]> = {
 
 const realDb = await import("@workspace/db");
 const fake = createFakeDb(rows);
-mock.module("@workspace/db", { namedExports: { ...realDb, db: fake.db } });
+mock.module("@workspace/db", { namedExports: { ...realDb, db: { ...fake.db, execute: async () => ({ rows: [{ ok: 1 }] }) } } });
 const realGate = await import("../../lib/mt5/userMasterLiveAccessGate.js");
 mock.module("../../lib/mt5/userMasterLiveAccessGate.js", {
   namedExports: {
@@ -57,6 +57,32 @@ mock.module("../../lib/mt5/userMasterLiveAccessGate.js", {
 const summaryRouter = (await import("../meReadinessSummary.js")).default;
 const liveRouter = (await import("../meLiveReadiness.js")).default;
 const meLiveRouter = (await import("../meLive.js")).default;
+const realConns = await import("../../lib/brokerHub/connections.js");
+mock.module("../../lib/brokerHub/connections.js", {
+  namedExports: {
+    ...realConns,
+    listUserConnections: async () => [{ status: "connected", lastHeartbeat: new Date(Date.now() - 1_000), accountType: "live" }],
+  },
+});
+mock.module("../meAccountShell.js", {
+  namedExports: {
+    computeAccountShell: async () => ({
+      tradingMode: "LIVE", tradingStatus: "ACTIVE", notes: { sharedMasterAccountAssigned: true, needsReviewItems: 0 },
+      allocation: {}, risk: {},
+    }),
+  },
+});
+const realDetect = await import("../../lib/mt5/currentConnectedBridgeDetector.js");
+mock.module("../../lib/mt5/currentConnectedBridgeDetector.js", {
+  namedExports: { ...realDetect, detectCurrentConnectedBridge: async () => ({ ok: false, primaryReason: "NONE", latestHint: null }) },
+});
+const realRecon = await import("../../lib/reconciliation/detect.js");
+mock.module("../../lib/reconciliation/detect.js", {
+  namedExports: { ...realRecon, aggregateReconciliationIssues: async () => ({ total: 0, complete: true, uncheckedTypes: [], truncated: false, truncatedTypes: [], truncatedSeverities: [] }) },
+});
+const unifiedRouter = (await import("../meUnifiedMode.js")).default;
+const commandCenterRouter = (await import("../adminOperatorCommandCenter.js")).default;
+const { evaluateUserReadiness } = await import("../../lib/userReadiness/engine.js");
 const { buildApprovedTraderLiveState } = await import("../../lib/live/approvedTraderLiveState.js");
 const { runPrecheck } = await import("../../lib/live/liveTestCycle.js");
 
@@ -64,6 +90,15 @@ type Json = Record<string, any>;
 async function get(router: typeof summaryRouter, path: string): Promise<Json> {
   let body: Json = {};
   await withRouter(router, { id: 5, role: "USER" }, async (base) => {
+    const res = await fetch(`${base}${path}`);
+    assert.equal(res.status, 200);
+    body = (await res.json()) as Json;
+  });
+  return body;
+}
+async function getAs(role: string, router: typeof summaryRouter, path: string): Promise<Json> {
+  let body: Json = {};
+  await withRouter(router, { id: 5, role }, async (base) => {
     const res = await fetch(`${base}${path}`);
     assert.equal(res.status, 200);
     body = (await res.json()) as Json;
@@ -172,5 +207,48 @@ test("the trade ticket's arming read reports the effective switch and the entry 
     const r = await arm();
     assert.equal(r.liveEntryHold.held, true);
     assert.ok(r.liveEntryHold.reasons.length > 0);
+  }
+});
+
+test("ready_for_live needs the effective master switch, and says so when it is off", async () => {
+  rows["user_readiness_state"] = [{
+    userId: 5, accountMode: "USER_OWNED_MT5", tradingDisclaimerAcceptedAt: new Date(),
+    liveAdminApproved: true, liveAdminRevokedAt: null, liveDisclosureAcceptedAt: new Date(),
+  }];
+  const SWITCH_OFF = /not switched on and armed by an operator/;
+  const open = await evaluateUserReadiness(5);
+  assert.equal(open.ready_for_live, true);
+  assert.doesNotMatch(open.blockers.join(" "), SWITCH_OFF);
+  settings.liveBrokerExecutionArmed = false;
+  const held = await evaluateUserReadiness(5);
+  assert.equal(held.ready_for_live, false);
+  assert.match(held.blockers.join(" "), SWITCH_OFF);
+  assert.equal(held.liveExecutionHardLockActive, false, "the hard-lock field still names stops only");
+});
+
+test("the operator command center reports the effective master switch", async () => {
+  const cc = () => getAs("ADMIN", commandCenterRouter, "/admin/operator-command-center");
+  const open = await cc();
+  assert.equal(open.tradingMode.liveBrokerExecutionEnabled, true);
+  assert.equal(open.tradingMode.modeLabel, "MASTER_BRIDGE_LIVE_ENABLED");
+  settings.liveBrokerExecutionArmed = false;
+  const off = await cc();
+  assert.equal(off.tradingMode.liveBrokerExecutionEnabled, false);
+  assert.notEqual(off.tradingMode.modeLabel, "MASTER_BRIDGE_LIVE_ENABLED");
+  assert.equal(off.safetyControls.liveBrokerExecutionEnabled, false);
+  assert.equal(off.safetyControls.liveExecutionHardLockActive, true);
+});
+
+test("the account mode says paused, not active, while new live orders are refused", async () => {
+  const mode = () => get(unifiedRouter, "/me/account-mode");
+  const open = await mode();
+  assert.match(open.cleanUserMessage, /Live trading is active/);
+  for (const hold of [() => { settings.emergencyKillSwitch = true; }, () => { broker.maintenanceMode = true; }, () => { core.on = true; }]) {
+    hold();
+    const m = await mode();
+    assert.match(m.cleanUserMessage, /^Live trading is paused: new live orders are refused\. \S/);
+    assert.equal(m.currentAccountMode, open.currentAccountMode);
+    assert.equal(m.cleanBlockedReason, open.cleanBlockedReason);
+    assert.equal(m.userCanManualTrade, open.userCanManualTrade, "can-trade flags are not changed by this");
   }
 });
