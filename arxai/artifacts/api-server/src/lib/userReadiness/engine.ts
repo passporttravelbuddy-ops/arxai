@@ -21,6 +21,7 @@ import {
 } from "@workspace/db/schema";
 import { and, desc, eq } from "drizzle-orm";
 import { getMyArming } from "../live/liveArming.js";
+import { resolveLiveBrokerExecutionEnabledAsync } from "../live/phaseBConfig.js";
 import { venueTradingVerdict } from "../safety/tradingHalt.js";
 
 export type ReadinessStatusValue = "pass" | "fail" | "warning" | "blocked" | "not_required";
@@ -358,6 +359,11 @@ export async function evaluateUserReadiness(userId: number): Promise<ReadinessRe
   // Task #750: an admin-approved, armed, eligible trader is the ONLY caller for
   // whom ready_for_live can ever be true.
   const approvedArmedTrader = liveEligibleIdentity && liveApproved && liveArmed;
+  // Dispatch gate 1: the server env AND the operator arm (unreadable → off).
+  const liveSwitchOn = await resolveLiveBrokerExecutionEnabledAsync();
+  if (approvedArmedTrader && !liveSwitchOn) {
+    blockers.push("Live execution is not switched on and armed by an operator.");
+  }
 
   // ready_for_live is REPORTING ONLY — it is NOT an execution authority. No
   // execution path reads this flag; live dispatch is governed independently by
@@ -371,7 +377,8 @@ export async function evaluateUserReadiness(userId: number): Promise<ReadinessRe
     && demoReady
     && liveDisclosureOk
     && liveAccountVerified
-    && !systemLiveHardStop;
+    && !systemLiveHardStop
+    && liveSwitchOn;
 
   return {
     userId,

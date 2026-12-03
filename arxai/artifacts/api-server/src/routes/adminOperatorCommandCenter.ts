@@ -72,7 +72,8 @@ router.get("/admin/operator-command-center", async (req, res) => {
     // C. Trading mode + master live wiring.
     // Switches from the one switch authority (unreadable → engaged / OFF).
     const { switches, config: settings } = await loadPlatformSettings({ ifMissing: "seed" });
-    const masterSwitch = switches.liveBrokerExecution.envEnabled;
+    // Dispatch gate 1: the server env AND the operator arm, never the env alone.
+    const masterSwitch = switches.liveBrokerExecution.enabled;
     const platformBridgeId = settings?.platformMasterBridgeConnectionId ?? null;
     const sharedLiveEnabled = !!settings?.sharedLiveTradingEnabled;
 

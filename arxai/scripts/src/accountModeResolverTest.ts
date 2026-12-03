@@ -92,6 +92,27 @@ function expect(name: string, input: PrecedenceInput, check: (r: PrecedenceResul
   }
 }
 
+// Case 0: new live orders held → the message says paused; nothing else changes
+{
+  const open: PrecedenceInput = {
+    ...base(),
+    liveExecutionArmed: true,
+    sharedMasterAttached: true,
+    effectiveLiveBrokerOn: true,
+    serverEnvOn: true,
+    operatorOn: true,
+    accountShellTradingMode: "LIVE",
+    accountShellTradingStatus: "ACTIVE",
+  };
+  const clean = computeAccountModePrecedence(open);
+  expect("held entries → message says paused and why, every other field unchanged", { ...open, liveEntryHoldReason: "Platform stop." }, (r) =>
+    r.cleanUserMessage !== "Live trading is paused: new live orders are refused. Platform stop."
+      ? "expected the paused message"
+      : JSON.stringify({ ...r, cleanUserMessage: "" }) !== JSON.stringify({ ...clean, cleanUserMessage: "" })
+        ? "expected only the message to change"
+        : null);
+}
+
 // Case 1: live-armed + shared-master attached + everything green → clean LIVE_SHARED
 expect(
   "armed+attached+green → LIVE_SHARED, no block, can manual+auto",
