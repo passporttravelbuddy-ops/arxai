@@ -1,7 +1,7 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { read, rel, reportResult, ROOT, type CheckResult } from "./_lib.js";
-import { GUARD, localGuardHelperNames, localGuardHelpers, routerLevelGuards, stripComments } from "./check-unscoped-write-routes.js";
+import { GUARD, handlerSegment, localGuardHelperNames, localGuardHelpers, routerLevelGuards, stripComments } from "./check-unscoped-write-routes.js";
 
 // Unscoped per-user read tripwire (roadmap 2026-12-02, read-side twin of B1).
 //
@@ -45,12 +45,11 @@ export function unscopedReadsIn(fileName: string, source: string, tables: Set<st
   const fileWide = /router\.use\(\s*(require\w+|bridgeAuth\w*)\s*\)/.test(code);
   const handlers = [...code.matchAll(/router\.(\w+)\(\s*["'`]([^"'`]+)["'`]/g)];
   const found: string[] = [];
-  handlers.forEach((m, i) => {
+  handlers.forEach((m) => {
     const [, method, path] = m;
     if (method !== "get" || path!.startsWith("/admin")) return;
     if (fileWide || prefixGuards.some((p) => path === p || path!.startsWith(`${p}/`))) return;
-    const end = i + 1 < handlers.length ? handlers[i + 1]!.index! : code.length;
-    const segment = code.slice(m.index!, end);
+    const segment = handlerSegment(code, m.index!);
     if (GUARD.test(segment) || (helpers && helpers.test(segment))) return;
     const hit = [...segment.matchAll(/\.from\(\s*(\w+)\s*\)/g)].map((x) => x[1]!).filter((t) => tables.has(t));
     if (hit.length) found.push(`${fileName} GET ${path}`);

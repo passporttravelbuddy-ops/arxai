@@ -58,6 +58,8 @@ async function isMt5Connected(): Promise<boolean> {
 }
 
 router.post("/live-intent/submit", async (req, res) => {
+  const actorUserId = req.authUser?.id;
+  if (actorUserId == null) return res.status(401).json({ error: "AUTH_REQUIRED", message: "Sign in required." });
   try {
     const body = SubmitBody.parse(req.body);
 
@@ -93,6 +95,8 @@ router.post("/live-intent/submit", async (req, res) => {
       truthDomain: "SAFETY",
       summary: `Live tester intent ${body.direction} ${body.lotSize} ${body.symbol} (source=${body.source}) → ${status}`,
       payload: {
+        // live_intents has no owner column, so the audit row names the actor.
+        actorUserId,
         intentId, source: body.source, symbol: body.symbol, direction: body.direction,
         lotSize: body.lotSize, stopLoss: body.stopLoss ?? null, takeProfit: body.takeProfit ?? null,
         confidenceScore: body.confidenceScore ?? null, riskScore: body.riskScore ?? null,

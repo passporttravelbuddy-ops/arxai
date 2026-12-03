@@ -88,3 +88,26 @@ test("risk failed: the reason names the failed check", async () => {
   assert.equal(body.status, "REJECTED_BY_RISK");
   assert.match(String(body.reason), /stopLoss is required/);
 });
+
+test("the safety-log entry names the signed-in user who submitted", async () => {
+  await submit({ ...valid, actorUserId: 99 });
+  const vault = inserts.find((x) => (x as { kind?: string }).kind === "TESTER_LIVE_INTENT") as { payload: { actorUserId: number } };
+  assert.equal(vault.payload.actorUserId, 1, "the session's user, not a value from the body");
+});
+
+test("without a signed-in user nothing is written", async () => {
+  const app = express();
+  app.use(express.json());
+  app.use("/api", router);
+  const server: Server = await new Promise((r) => { const s = app.listen(0, "127.0.0.1", () => r(s)); });
+  try {
+    const { port } = server.address() as AddressInfo;
+    const res = await fetch(`http://127.0.0.1:${port}/api/live-intent/submit`, {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(valid),
+    });
+    assert.equal(res.status, 401);
+    assert.equal(inserts.length, 0);
+  } finally {
+    server.close();
+  }
+});
