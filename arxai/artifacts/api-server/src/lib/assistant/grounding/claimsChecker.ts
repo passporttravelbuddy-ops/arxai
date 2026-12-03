@@ -183,10 +183,18 @@ function labelTokensBefore(segText: string, localStart: number): { tokens: Set<s
   if (cut >= 0) pre = pre.slice(cut + 1);
   // "2 of 5" / "2 out of 5": the second number is a capacity, not the first's field.
   if (/\d\s+(?:out\s+)?of\s*$/i.test(pre) || /\bout\s+of\s+(?:an?\s+)?$/i.test(pre)) return { tokens: new Set(), derived: true, denominator: true };
-  // Stop at a previous number: its label is not ours.
+  // Stop at a previous number: its label is not ours. The word right after it
+  // is that number's own unit ("0.00011 slippage for 0.1 lots"), so drop it
+  // when more words follow ("1.0850 stop 1.0820" keeps "stop").
   const lastNum = pre.search(/\d[^\d]*$/);
-  if (lastNum >= 0) pre = pre.slice(lastNum + 1);
-  const words = pre.split(/\s+/).filter(Boolean).slice(-4);
+  let words: string[];
+  if (lastNum >= 0) {
+    words = pre.slice(lastNum + 1).split(/\s+/).filter((w) => /[a-z]/i.test(w));
+    if (words.length > 1) words = words.slice(1);
+    words = words.slice(-4);
+  } else {
+    words = pre.split(/\s+/).filter(Boolean).slice(-4);
+  }
   const tokens = new Set<string>();
   for (const w of words) for (const t of normalizeLabelWord(w)) tokens.add(t);
   return { tokens, derived: DERIVED_WORDS.test(words.join(" ")) };
@@ -265,6 +273,11 @@ const EXECUTION_NEGATED = /\b(?:nothing|none|neither|nor|not|never|no|cannot|can
 // In "whether it is pending, executed, rejected ...", a bare status after a
 // comma remains an inquiry. A new subject or auxiliary is a separate assertion.
 const STATUS_ENUMERATION = /\bwhether\s+(?:it(?:['’]s|\s+is)|the\s+(?:order|trade)\s+is)\s+(?:still\s+)?(?:pending|queued|awaiting confirmation|rejected|failed|cancelled|canceled|expired)(?:,\s*(?:pending|queued|rejected|failed|cancelled|canceled|expired))*[,]\s*$/i;
+// In "I'll tell you the fill price, slippage, lot filled, and whether it
+// executed", "lot filled" names a field Eleanor offers to report, not a result.
+// Needs the offer verb, only bare field names before it and no figure.
+const OFFERED_FILL_FIELD = /\bI(?:['’]ll|\s+(?:will|can|could))\s+(?:tell|show|give)\s+you\s+the\s+(?:(?:fill price|slippage|lot size|fill time|execution time|status),\s*)+(?:the\s+)?lots?\s+$/i;
+const OFFERED_FILL_FIELD_END = /^\s*(?:,?\s*and\s+whether\b|[.?!]?\s*$)/i;
 
 /** Explicit identities, including FX pairs absent from this turn's evidence. */
 function namedSymbols(text: string, idx: EvidenceIndex): string[] {
@@ -450,12 +463,17 @@ export function checkSegment(seg: Segment, idx: EvidenceIndex): { claims: Claim[
     // would happen with a 0.1 EURUSD buy in the trade ticket") repeats the
     // request: an offer line, a size right before an instrument the user named,
     // and the user's own side. Only user evidence can ground the size.
-    const offeredOrder = /^\s*(?:\*\*|`)?([A-Z][A-Z0-9_/-]*)(?:\*\*|`)?\s+(buy|sell)\b/i.exec(clause.after);
+    // The size may also come last, as a quoted command: "“walk me through a
+    // EURUSD buy 0.1”".
+    const offerVerb = String.raw`\b(?:walk (?:me |you )?through|explain|show (?:me |you )?|preview|simulate)\b`;
+    const sizeFirst = /^\s*(?:\*\*|`)?([A-Z][A-Z0-9_/-]*)(?:\*\*|`)?\s+(buy|sell)\b/i.exec(clause.after);
+    const sizeLast = new RegExp(`${offerVerb}\\s+(?:a|an|the|your|my)\\s+(?:\\*\\*|\`)?([A-Z][A-Z0-9_/-]*)(?:\\*\\*|\`)?\\s+(buy|sell)\\s*(?:\\*\\*|\`)?\\s*$`, "i").exec(clause.before);
+    const offeredOrder = sizeFirst && new RegExp(`${offerVerb}[^.!?]*\\b(?:with|for|of)\\s+(?:a|an|the|your)\\s*$`, "i").test(clause.before)
+      ? sizeFirst : sizeLast;
     const requestedWalkthrough = !!symbol && !!offeredOrder && namedSymbols(idx.userText, idx).includes(symbol)
       && namedSymbols(offeredOrder[1], idx).includes(symbol)
       && new RegExp(`\\b${offeredOrder[2]}\\b`, "i").test(idx.userText)
-      && /(?:^\s*(?:[-*•]|\d{1,2}[.)])\s+|\bI\s+(?:can|could)\b)/i.test(raw)
-      && /\b(?:walk (?:you )?through|explain|show (?:you )?|preview|simulate)\b[^.!?]*\b(?:with|for|of)\s+(?:a|an|the|your)\s*$/i.test(clause.before);
+      && /(?:^\s*(?:[-*•]|\d{1,2}[.)])\s+|\bI\s+(?:can|could)\b)/i.test(raw);
     const requestedIdLookup = Number.isInteger(value) && value >= 100
       && /\b(?:look up|check|search for)\s+(?:the\s+)?(?:action|order|ticket)\s*(?:\*\*)?\s*$/i.test(clause.before);
     const userEcho = /you (?:asked|said|provided|requested|mentioned)|your (?:requested|specified)|^\s*(?:Risking|If you risk)\b/i.test(raw)
@@ -585,6 +603,7 @@ export function checkSegment(seg: Segment, idx: EvidenceIndex): { claims: Claim[
       EXECUTION_CONTEXT.test(prior);
     if ((!EXECUTION_CONTEXT.test(clause) && !inheritedContext) || EXECUTION_NEGATED.test(clause)) continue;
     if (/^\s*(?:executed|filled|placed)\s*$/i.test(clause) && STATUS_ENUMERATION.test(before)) continue;
+    if (/^filled$/i.test(m[0]) && OFFERED_FILL_FIELD.test(before) && OFFERED_FILL_FIELD_END.test(raw.slice(m.index + m[0].length))) continue;
     // A bare coordinated verb shares the preceding auxiliary: "will be
     // executed and filled", "was not executed and filled". An explicit new
     // auxiliary ("and was filled") makes a separate affirmative claim.

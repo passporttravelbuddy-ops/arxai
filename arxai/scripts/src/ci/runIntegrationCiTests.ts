@@ -168,6 +168,9 @@ export const INTEGRATION_LANE_TESTS: readonly IntegrationLaneTest[] = [
   { pkg: "@workspace/api-server", script: "test:self-trade-accounting-postgres" },
   { pkg: "@workspace/api-server", script: "test:backtest-evidence:postgres" },
   { pkg: "@workspace/api-server", script: "test:result-evidence-postgres" },
+  // Broker history volume and full-history repair over the lane's provisioned
+  // local database (both refuse to run against anything but 127.0.0.1/localhost).
+  { pkg: "@workspace/api-server", script: "test:history-postgres" },
   // ATI shadow / regime / guardian / round-trip / portfolio-risk evidence over
   // a real cluster (runAtiShadowPostgres.mjs), same disposable-cluster rules.
   { pkg: "@workspace/api-server", script: "test:ati-shadow-postgres" },
