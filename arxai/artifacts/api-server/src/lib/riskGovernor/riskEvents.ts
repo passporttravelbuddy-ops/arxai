@@ -17,7 +17,21 @@ export async function getOrCreateRiskSettings(userId: number) {
   return ins[0]!;
 }
 
+/**
+ * How an event's notification reads and what it may collapse into. Without it,
+ * every block shares one notification per hour and so does every warning.
+ */
+export interface RiskEventNotice {
+  title: string;
+  /** "critical" passes muted sources and quiet hours. */
+  severity: "warning" | "critical";
+  /** Only notices with the same key collapse together. */
+  key: string;
+  notificationType: string;
+}
+
 export async function logRiskEvent(args: {
+  notice?: RiskEventNotice;
   userId: number; eventType: string; severity: "info" | "warning" | "critical"; decision: "pass" | "warning" | "block";
   reason: string; details?: Record<string, unknown>;
   paperTradeId?: number | null; tradingSessionId?: number | null; mt5ConnectionId?: number | null;
@@ -55,11 +69,13 @@ export async function logRiskEvent(args: {
   if (args.decision !== "pass") {
     try {
       const { fireNotify } = await import("../notificationService.js");
-      const sev = args.decision === "block" ? "critical" : "warning";
-      const notifType = args.decision === "block" ? "risk_block" : "risk_warning";
+      const blocked = args.decision === "block";
+      const title = args.notice?.title ?? (blocked ? "Risk Governor blocked a trade" : null);
       fireNotify(args.userId,
-        { notificationType: notifType, severity: sev, title: args.decision === "block" ? "Risk Governor blocked a trade" : "Risk warning", message: args.reason, source: "risk", entityType: "paper_trade", entityId: args.paperTradeId ?? null, actionLabel: "View risk events", actionTarget: "/risk-events" },
-        { eventType: args.decision === "block" ? "risk_trade_blocked" : "risk_check_completed", title: args.decision === "block" ? "Risk Governor blocked a trade" : "Risk warning issued", description: args.reason, source: "risk", entityType: "paper_trade", entityId: args.paperTradeId ?? null }
+        { notificationType: args.notice?.notificationType ?? (blocked ? "risk_block" : "risk_warning"),
+          severity: args.notice?.severity ?? (blocked ? "critical" : "warning"), title: title ?? "Risk warning", message: args.reason, source: "risk",
+          entityType: args.notice?.key ?? "paper_trade", entityId: args.paperTradeId ?? null, actionLabel: "View risk events", actionTarget: "/risk-events" },
+        { eventType: blocked ? "risk_trade_blocked" : "risk_check_completed", title: title ?? "Risk warning issued", description: args.reason, source: "risk", entityType: "paper_trade", entityId: args.paperTradeId ?? null }
       );
     } catch { /* never break risk path */ }
   }
