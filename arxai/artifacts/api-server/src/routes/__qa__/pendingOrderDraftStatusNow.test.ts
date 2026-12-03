@@ -23,9 +23,9 @@ let connectionsThrow = false;
 const realConn = await import("../../lib/brokerHub/connections.js");
 mock.module("../../lib/brokerHub/connections.js", { namedExports: {
   ...realConn,
-  listUserConnections: async () => {
+  getUserPrimaryConnection: async () => {
     if (connectionsThrow) throw new Error("db down");
-    return connection ? [connection] : [];
+    return connection;
   },
 } });
 mock.module("../mt5.js", { namedExports: { queueMt5CommandWithGate: async () => ({ ok: false }) } });

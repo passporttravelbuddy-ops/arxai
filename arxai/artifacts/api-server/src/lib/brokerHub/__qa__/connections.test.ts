@@ -88,6 +88,33 @@ test("primary = first registered; active = freshest heartbeat among non-revoked;
   assert.ok(never.id > 0);
 });
 
+test("a revoked first connection never answers for the one that replaced it", async () => {
+  const removed = await conn(a, { accountType: "demo", lastHeartbeat: new Date(), apiKeyHash: hash("gone") });
+  const kept = await conn(a, { accountType: "live", lastHeartbeat: new Date(Date.now() - 1_000), apiKeyHash: hash("kept") });
+  assert.equal((await getUserPrimaryConnection(a))?.id, removed.id);
+  await revokeBridgeToken(removed.id, new Date());
+  const primary = await getUserPrimaryConnection(a);
+  assert.equal(primary?.id, kept.id);
+  assert.equal(primary?.accountType, "live");
+  assert.equal((await getUserActiveConnection(a))?.id, kept.id);
+  await revokeBridgeToken(kept.id, new Date());
+  assert.equal(await getUserPrimaryConnection(a), null, "only revoked connections left = no connection");
+});
+
+test("no caller picks one user connection without excluding revoked ones", async () => {
+  const { readdirSync, readFileSync } = await import("node:fs");
+  const src = new URL("../../../", import.meta.url);
+  const bad: string[] = [];
+  for (const rel of readdirSync(src, { recursive: true }) as string[]) {
+    if (!rel.endsWith(".ts") || rel.includes("__qa__") || rel.endsWith(".test.ts") || rel.startsWith("scripts/")) continue;
+    const text = readFileSync(new URL(rel, src), "utf8");
+    for (const m of text.matchAll(/listUserConnections\([^)]*limit:\s*1\b[^)]*\)/g)) {
+      if (!/activeTokenOnly:\s*true/.test(m[0])) bad.push(`${rel}: ${m[0]}`);
+    }
+  }
+  assert.deepEqual(bad, [], "use getUserPrimaryConnection / getUserActiveConnection");
+});
+
 test("bridge auth: current token, previous token only in grace, nothing once revoked", async () => {
   const c = await conn(a, { apiKeyHash: hash("cur") });
   assert.equal((await findConnectionByBridgeTokenHash(hash("cur")))?.via, "current");

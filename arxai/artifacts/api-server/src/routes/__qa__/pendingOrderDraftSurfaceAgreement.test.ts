@@ -18,7 +18,7 @@ let connection: Record<string, unknown> | null = null;
 const realConn = await import("../../lib/brokerHub/connections.js");
 mock.module("../../lib/brokerHub/connections.js", { namedExports: {
   ...realConn,
-  listUserConnections: async () => (connection ? [connection] : []),
+  getUserPrimaryConnection: async () => connection,
 } });
 const realLimits = await import("../../lib/riskGovernor/limitSettings.js");
 mock.module("../../lib/riskGovernor/limitSettings.js", { namedExports: {
