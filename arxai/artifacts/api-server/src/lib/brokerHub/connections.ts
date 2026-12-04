@@ -18,7 +18,7 @@
 // Secrets: the bridge token hashes are dropped from every read except the
 // bridge-auth lookup. Callers see `hasBridgeToken` instead.
 
-import { db, mt5ConnectionTable } from "@workspace/db";
+import { db, mt5ConnectionTable, usersTable } from "@workspace/db";
 import { and, asc, desc, eq, inArray, isNull, sql, type SQL } from "drizzle-orm";
 import type { PgColumn } from "drizzle-orm/pg-core";
 
@@ -38,6 +38,7 @@ export type BrokerConnection = BrokerConnectionFacts & {
 /** A db handle or an open transaction. */
 type Reader = Pick<typeof db, "select">;
 type Writer = Pick<typeof db, "update" | "insert">;
+type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 export function toBrokerConnection(row: BrokerConnectionRecord): BrokerConnection {
   const { apiKeyHash, previousApiKeyHash: _prev, ...rest } = row;
@@ -223,10 +224,62 @@ export async function findConnectionByBridgeTokenHash(hash: string, now: Date = 
 
 // ── Writes ────────────────────────────────────────────────────────────────
 
-/** Create a connection (the trader's MT5 setup). */
+/** Insert a connection with no one-bridge check: QA fixture scripts only. The app uses createUserConnection. */
 export async function createConnection(values: BrokerConnectionInsert, writer: Writer = db): Promise<BrokerConnectionRecord> {
   const [row] = await writer.insert(mt5ConnectionTable).values(values).returning();
   return row!;
+}
+
+/**
+ * One bridge per trader (owner decision 2026-12-04). A trader may hold at most
+ * one connection whose bridge token is not revoked, so every surface and the
+ * order path speak about the same account. Operators (ADMIN / OWNER) are
+ * exempt: the platform's shared demo, shared live and master bridges are
+ * connections they own. Removing a connection revokes it, which frees the slot.
+ *
+ * Creating a connection and re-issuing a token on a revoked one both row-lock
+ * the trader's user row first, so two requests cannot both pass the check.
+ */
+export type OneBridgeResult =
+  | { ok: true; connection: BrokerConnectionRecord }
+  | { ok: false; reason: "ONE_BRIDGE_PER_TRADER"; activeConnectionId: number }
+  | { ok: false; reason: "NOT_FOUND" };
+
+/** Row-lock the trader's user row so their bridge-slot check and write are serialized. */
+async function lockTraderSlot(tx: Tx, userId: number): Promise<void> {
+  await tx.select({ id: usersTable.id }).from(usersTable).where(eq(usersTable.id, userId)).for("update");
+}
+
+async function activeConnectionIdsTx(tx: Tx, userId: number): Promise<number[]> {
+  const rows = await tx.select({ id: mt5ConnectionTable.id }).from(mt5ConnectionTable)
+    .where(and(eq(mt5ConnectionTable.userId, userId), isNull(mt5ConnectionTable.tokenRevokedAt)));
+  return rows.map((r) => r.id);
+}
+
+/** Create the trader's connection unless they already hold an active one. */
+export async function createUserConnection(values: BrokerConnectionInsert & { userId: number }, opts: { operator: boolean }): Promise<OneBridgeResult> {
+  return db.transaction(async (tx) => {
+    await lockTraderSlot(tx, values.userId);
+    const active = await activeConnectionIdsTx(tx, values.userId);
+    if (!opts.operator && active.length > 0) return { ok: false, reason: "ONE_BRIDGE_PER_TRADER", activeConnectionId: active[0]! };
+    const [row] = await tx.insert(mt5ConnectionTable).values(values).returning();
+    return { ok: true, connection: row! };
+  });
+}
+
+/**
+ * Issue a new token on a connection the user owns. Re-issuing on a revoked
+ * connection brings it back, so it is refused while another one is active.
+ */
+export async function reissueUserConnectionToken(userId: number, connectionId: number, patch: BrokerConnectionPatch, opts: { operator: boolean }): Promise<OneBridgeResult> {
+  return db.transaction(async (tx) => {
+    await lockTraderSlot(tx, userId);
+    const others = (await activeConnectionIdsTx(tx, userId)).filter((id) => id !== connectionId);
+    if (!opts.operator && others.length > 0) return { ok: false, reason: "ONE_BRIDGE_PER_TRADER", activeConnectionId: others[0]! };
+    const rows = await tx.update(mt5ConnectionTable).set(patch)
+      .where(and(eq(mt5ConnectionTable.id, connectionId), eq(mt5ConnectionTable.userId, userId))).returning();
+    return rows[0] ? { ok: true, connection: rows[0] } : { ok: false, reason: "NOT_FOUND" };
+  });
 }
 
 /** Change a connection the user owns. Returns null when it is not theirs. */
