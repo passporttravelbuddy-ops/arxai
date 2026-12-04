@@ -19,6 +19,10 @@ import assert from "node:assert/strict";
 import type { CalibrationStamp } from "../../lib/calibration/cache.js";
 import { createFakeDb } from "./_fakeRouteDb.js";
 
+// The orchestrator refuses entries while the session is "Closed" (22:00-24:00
+// UTC), so the clock is fixed inside an open session; the bars stay in its past.
+mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-04T10:00:00Z") });
+
 const realDb = await import("@workspace/db");
 mock.module("@workspace/db", { namedExports: { ...realDb, db: createFakeDb({}).db } });
 
