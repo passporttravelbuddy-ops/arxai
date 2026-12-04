@@ -556,8 +556,17 @@ same results.
   `POST /system/kill-switch/reset` (safety core). Both need ADMIN/OWNER and a
   reason (at least 4 characters), release only the selected stop, never arm
   anything, and write `admin_action_audit_log`. The emergency-stop release
-  clears every settings row in one transaction. After a release, live trading
-  still needs its normal arming.
+  clears every settings row in one transaction and, since 2026-12-04 (owner
+  decision), also clears the operator live-execution arm on every row, so
+  after a release live trading needs a fresh operator arm
+  (`POST /admin/live-shared/arm-live-execution` and its pre-arm gates) as well
+  as each trader's own arming. Traders' own arms are not changed. The
+  safety-core reset does not touch the operator arm.
+- **Manual trading during a hold** (owner decision 2026-12-04): while new
+  live orders are refused (a stop, a closed venue or a broker control), the
+  account still reports manual trading as available, so a trader can close or
+  protect open positions. The message says new live orders are refused and
+  why; dispatch refuses new live risk regardless.
 - **Safety envelope** (#55, decision 4): reports `safetyCoreKillSwitch` and
   the `platformStop*` fields separately; `allowOrderExecution` and
   `liveLocked` follow both stops. `emergencyKillSwitch` still means only the

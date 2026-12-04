@@ -123,6 +123,10 @@ export async function releasePlatformStop(
         emergencyKillSwitch: false,
         killSwitchEngagedAt: null,
         killSwitchReason: null,
+        liveBrokerExecutionArmed: false,
+        liveBrokerExecutionArmedAt: null,
+        liveBrokerExecutionArmedBy: null,
+        liveBrokerExecutionArmedBridgeId: null,
         updatedByAdminId: args.actor.userId,
       })
       .returning();
@@ -142,7 +146,10 @@ assert.equal(writerShape(goodWriter.replace("operatorRoleFromSession(args.actor.
 assert.equal(writerShape(goodWriter.replace("      })\n      .returning();", "      })\n      .where(eq(globalTradingSettingsTable.id, 1))\n      .returning();")).length, 1, "release must clear every row");
 assert.equal(writerShape(goodWriter.replace("        killSwitchReason: null,\n", "")).length, 1, "release clears the reason");
 assert.equal(writerShape(goodWriter.replace("        killSwitchEngagedAt: null,\n", "")).length, 1, "release clears the time");
-assert.equal(writerShape(goodWriter.replace("        killSwitchReason: null,\n", "        killSwitchReason: null,\n        liveBrokerExecutionArmed: true,\n")).length, 1, "release never arms");
+assert.equal(writerShape(goodWriter.replace("        liveBrokerExecutionArmed: false,\n", "        liveBrokerExecutionArmed: true,\n")).length, 2, "release never arms (and must disarm)");
+assert.equal(writerShape(goodWriter.replace("        liveBrokerExecutionArmed: false,\n", "")).length, 1, "release clears the live arm (owner decision 2026-12-04)");
+assert.equal(writerShape(goodWriter.replace("        liveBrokerExecutionArmedBridgeId: null,\n", "")).length, 1, "release clears the arm's bridge");
+assert.equal(writerShape(goodWriter.replace("        killSwitchReason: null,\n", "        killSwitchReason: null,\n        platformMode: \"LIVE\",\n")).length, 1, "release never opens a mode");
 assert.equal(writerShape(goodWriter.replace("    await tx.insert(adminActionAuditLogTable).values({});\n", "")).length, 1, "release audited in its transaction");
 assert.equal(writerShape(goodWriter.replace("await resetKillSwitch(", "await somethingElse(")).length, 1, "safety-core release goes through its owner");
 assert.equal(one("routes/adminTrading.ts", `const [g] = await db.select().from(globalTradingSettingsTable);`), 1, "adminTrading is not allowed whole-row reads");
