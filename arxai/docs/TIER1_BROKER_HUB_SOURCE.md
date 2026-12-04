@@ -540,6 +540,12 @@ Tests:
   same login/server, divergence and different-account on the user's own row,
   and selection falling back only with evidence.
 
+### One bridge per trader (owner decision, 2026-12-04)
+
+A trader (product role USER or INVESTOR) may hold at most one MT5 connection whose bridge token is not revoked. `createUserConnection` and `reissueUserConnectionToken` in `lib/brokerHub/connections.ts` row-lock the trader's user row, then refuse a second active connection; `POST /me/mt5-connections` and `/regenerate-token` answer 409 `ONE_BRIDGE_PER_TRADER`. Removing a connection revokes it and frees the slot; regenerating the token of the one active connection is unchanged. ADMIN and OWNER are exempt because the platform's shared demo, shared live and master bridges are their connections. `createConnection` (no check) remains for QA fixture scripts under `src/scripts`; `oneBridgePerTrader.test.ts` fails if any other app file calls it.
+
+Existing data is not changed: a trader who already holds several active connections keeps them until they remove the extras, but cannot add or bring back another.
+
 ### Behaviour changes (round 2)
 
 1. The alert rules `BROKER_HEALTH` (disconnected and feed-delay), the

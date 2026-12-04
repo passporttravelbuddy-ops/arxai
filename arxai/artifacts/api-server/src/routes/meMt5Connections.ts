@@ -6,7 +6,8 @@
 //   - All routes require auth; queries scoped by req.authUser.id.
 //   - Client-supplied userId is ignored for ownership.
 import { MT5_ACCOUNT_SNAPSHOT_FRESH_MS, classifyHeartbeatAt, isHeartbeatAgeSecondsFresh } from "../lib/brokerHub/freshness.js";
-import { createConnection, getUserConnection, listUserConnections, updateUserConnection, type BrokerConnectionFacts } from "../lib/brokerHub/connections.js";
+import { createUserConnection, getUserConnection, listUserConnections, reissueUserConnectionToken, updateUserConnection, type BrokerConnectionFacts } from "../lib/brokerHub/connections.js";
+import { isAdminProductRole, resolveProductRole } from "../lib/auth/productRole.js";
 import { Router } from "express";
 import { db } from "@workspace/db";
 import { and, desc, eq, isNotNull, isNull } from "drizzle-orm";
@@ -15,6 +16,13 @@ import { randomBytes, createHash } from "crypto";
 import { requireUser } from "../lib/auth/middleware.js";
 
 const router = Router();
+
+// One bridge per trader (owner decision 2026-12-04); operators are exempt.
+const isOperator = (req: Parameters<typeof resolveProductRole>[0]) => isAdminProductRole(resolveProductRole(req));
+export const ONE_BRIDGE_MESSAGE = "You already have an MT5 connection. A trader can have one: remove it first, or regenerate its token to reconnect.";
+function refuseSecondBridge(res: { status: (n: number) => { json: (b: unknown) => void } }, activeConnectionId: number): void {
+  res.status(409).json({ error: "ONE_BRIDGE_PER_TRADER", message: ONE_BRIDGE_MESSAGE, activeConnectionId });
+}
 
 
 export function hashBridgeToken(raw: string): string {
@@ -129,7 +137,7 @@ router.post("/me/mt5-connections", requireUser, async (req, res): Promise<void> 
     const userId = req.authUser!.id;
     const body = CreateBody.parse(req.body ?? {});
     const tok = generateToken();
-    const created = await createConnection({
+    const result = await createUserConnection({
       userId,
       connectionName: body.connectionName,
       apiKeyHash: tok.hash,
@@ -141,8 +149,13 @@ router.post("/me/mt5-connections", requireUser, async (req, res): Promise<void> 
       allowOrderExecution: false,
       liveLocked: true,
       mode: "MOCK",
-    });
-    const inserted = [created];
+    }, { operator: isOperator(req.authUser) });
+    if (!result.ok) {
+      if (result.reason === "ONE_BRIDGE_PER_TRADER") { refuseSecondBridge(res, result.activeConnectionId); return; }
+      res.status(500).json({ error: "Failed to create connection" });
+      return;
+    }
+    const inserted = [result.connection];
     // Phase 10F — notify + activity (no token in payload).
     try {
       const { fireNotify } = await import("../lib/notificationService.js");
@@ -220,7 +233,7 @@ router.post("/me/mt5-connections/:id/regenerate-token", requireUser, async (req,
   const own = await getUserConnection(userId, id);
   if (!own) { res.status(404).json({ error: "Not found" }); return; }
   const tok = generateToken();
-  const updated = await updateUserConnection(userId, id, {
+  const result = await reissueUserConnectionToken(userId, id, {
     apiKeyHash: tok.hash,
     tokenLast4: tok.last4,
     tokenCreatedAt: new Date(),
@@ -228,8 +241,13 @@ router.post("/me/mt5-connections/:id/regenerate-token", requireUser, async (req,
     status: "waiting",
     lastHeartbeat: null,
     updatedAt: new Date(),
-  });
-  res.json(serialize(updated!, { rawToken: tok.raw }));
+  }, { operator: isOperator(req.authUser) });
+  if (!result.ok) {
+    if (result.reason === "ONE_BRIDGE_PER_TRADER") { refuseSecondBridge(res, result.activeConnectionId); return; }
+    res.status(404).json({ error: "Not found" });
+    return;
+  }
+  res.json(serialize(result.connection, { rawToken: tok.raw }));
 });
 
 router.post("/me/mt5-connections/:id/revoke", requireUser, async (req, res): Promise<void> => {

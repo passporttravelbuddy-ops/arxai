@@ -277,7 +277,7 @@ function PerUserBridgeTokenCard() {
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ connectionName: name }),
       });
-      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      if (!r.ok) throw new Error(await refusalMessage(r));
       const data = (await r.json()) as PerUserConn & { rawToken: string };
       // SECURITY: rawToken stays in component state only until dismissed.
       setRevealed({ raw: data.rawToken, connId: data.id });
@@ -285,7 +285,7 @@ function PerUserBridgeTokenCard() {
       setNewName("");
       void refresh();
     } catch (e) {
-      toast({ title: "Could not create connection", description: String(e), variant: "destructive" });
+      toast({ title: "Could not create connection", description: e instanceof Error ? e.message : String(e), variant: "destructive" });
     }
   }
 
@@ -296,12 +296,12 @@ function PerUserBridgeTokenCard() {
         method: "POST",
         credentials: "include",
       });
-      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      if (!r.ok) throw new Error(await refusalMessage(r));
       const data = (await r.json()) as PerUserConn & { rawToken: string };
       setRevealed({ raw: data.rawToken, connId: data.id });
       void refresh();
     } catch (e) {
-      toast({ title: "Regenerate failed", description: String(e), variant: "destructive" });
+      toast({ title: "Regenerate failed", description: e instanceof Error ? e.message : String(e), variant: "destructive" });
     }
   }
 
@@ -340,7 +340,9 @@ function PerUserBridgeTokenCard() {
               this is the <em>only</em> token the EA accepts. Tokens are visible
               to you only and are shown exactly once at creation. The legacy
               system <code>MT5_BRIDGE_TOKEN</code> secret is rejected on every
-              EA endpoint and is never returned to the browser.
+              EA endpoint and is never returned to the browser. A trader can
+              have one MT5 connection: to use another account, revoke this one
+              first, or regenerate its token to reconnect the same terminal.
             </CardDescription>
           </div>
           <Button size="sm" onClick={() => setCreating(true)} data-testid="button-create-per-user-token">
@@ -1843,6 +1845,12 @@ function PlatformMasterBridgeCard() {
   );
 }
 
+
+/** The server's own refusal text (e.g. one MT5 connection per trader), else the HTTP status. */
+export async function refusalMessage(r: Response): Promise<string> {
+  const body = await r.json().catch(() => null) as { message?: unknown } | null;
+  return typeof body?.message === "string" ? body.message : `HTTP ${r.status}`;
+}
 export default function MT5SetupWizardPage() {
   const [secrets, setSecrets] = useState<SecretsStatus | null>(null);
   const [conn, setConn] = useState<ConnectionCheck | null>(null);
