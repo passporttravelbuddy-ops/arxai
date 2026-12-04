@@ -398,7 +398,8 @@ export function checkStopWriterShape(read: (key: string) => string | null): stri
     }
   }
   // Release (owner decision 1): one selected stop, every row, reason/time
-  // cleared, operator-only, audited in the same transaction, never arming.
+  // cleared, operator-only, audited in the same transaction, never arming or
+  // opening anything; it clears the operator live arm (owner decision 2026-12-04).
   const fn = /export async function releasePlatformStop\(([\s\S]*?)\n}\n/.exec(w);
   if (!fn) out.push(`${STOP_ENGAGE_WRITER} lost releasePlatformStop() (the one audited release)`);
   else {
@@ -408,10 +409,12 @@ export function checkStopWriterShape(read: (key: string) => string | null): stri
     if (!r) out.push(`${STOP_ENGAGE_WRITER}: releasePlatformStop() must update global_trading_settings inside its transaction`);
     else {
       if (/\.where\(/.test(r[1]!)) out.push(`${STOP_ENGAGE_WRITER}: the release write must clear EVERY settings row (no .where())`);
-      for (const f of ["emergencyKillSwitch: false", "killSwitchEngagedAt: null", "killSwitchReason: null", "updatedByAdminId:"]) {
+      for (const f of ["emergencyKillSwitch: false", "killSwitchEngagedAt: null", "killSwitchReason: null", "updatedByAdminId:",
+        "liveBrokerExecutionArmed: false", "liveBrokerExecutionArmedAt: null", "liveBrokerExecutionArmedBy: null", "liveBrokerExecutionArmedBridgeId: null"]) {
         if (!r[1]!.includes(f)) out.push(`${STOP_ENGAGE_WRITER}: the release write must set ${f}`);
       }
-      if (/liveBrokerExecutionArmed|platformMode|liveEnabled|demoEnabled/.test(r[1]!)) out.push(`${STOP_ENGAGE_WRITER}: the release write must not arm or open anything (no live arm / mode / venue column)`);
+      const extra = r[1]!.replace(/liveBrokerExecutionArmed(At|By|BridgeId)?: (false|null),/g, "");
+      if (/liveBrokerExecutionArmed|platformMode|liveEnabled|demoEnabled/.test(extra)) out.push(`${STOP_ENGAGE_WRITER}: the release write must not arm or open anything (it may only clear the live arm; no mode / venue column)`);
     }
     if (!/tx\.insert\(adminActionAuditLogTable\)/.test(body)) out.push(`${STOP_ENGAGE_WRITER}: the emergency-stop release must write its audit row in the same transaction`);
     if (!/resetKillSwitch\(/.test(body)) out.push(`${STOP_ENGAGE_WRITER}: the safety-core release must go through its owner (lib/safetyCore.ts resetKillSwitch)`);

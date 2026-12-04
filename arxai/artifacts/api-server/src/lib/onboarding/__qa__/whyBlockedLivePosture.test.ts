@@ -139,3 +139,23 @@ test("armed LIVE_SHARED with new live orders refused: says paused and why, not a
     assert.equal((await explainTopic("why is live trading disabled", 7)).status, "BLOCK");
   } finally { state.holds = []; }
 });
+
+// Owner decision 2026-12-04: manual trading stays available during a live
+// entry hold. The hold changes the words (new live orders are refused, and
+// why); it never flips the can-trade flags, so closing or protecting an open
+// position is not hidden. Dispatch still refuses new live risk on its own.
+test("a live entry hold keeps manual trading available and says new live orders are refused", async () => {
+  const { computeAccountModePrecedence } = await import("../../computeAccountModePrecedence.js");
+  const base = {
+    isAdmin: false, liveExecutionArmed: true, sharedMasterAttached: true, effectiveLiveBrokerOn: true,
+    serverEnvOn: true, operatorOn: true, accountShellTradingMode: "LIVE" as const,
+    accountShellTradingStatus: "ACTIVE", needsReviewItems: false,
+  };
+  const open = computeAccountModePrecedence(base);
+  const held = computeAccountModePrecedence({ ...base, liveEntryHoldReason: "The platform emergency stop is engaged." });
+  assert.equal(held.userCanManualTrade, true);
+  assert.equal(held.userCanManualTrade, open.userCanManualTrade);
+  assert.equal(held.userCanAutoTrade, open.userCanAutoTrade);
+  assert.equal(held.cleanBlockedReason, null);
+  assert.match(held.cleanUserMessage, /new live orders are refused\. The platform emergency stop is engaged\./);
+});

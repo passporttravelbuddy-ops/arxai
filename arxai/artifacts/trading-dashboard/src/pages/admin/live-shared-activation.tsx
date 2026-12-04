@@ -887,14 +887,14 @@ function ActivationWizard({
   // Owner decision 1: activation never releases a stop; the release is its own
   // audited operation (POST /api/admin/trading/reset-kill, reason required).
   async function releaseStop() {
-    const reason = window.prompt("Reason for releasing the emergency stop (audited, at least 4 characters):")?.trim() ?? "";
+    const reason = window.prompt("Reason for releasing the emergency stop (audited, at least 4 characters). This also disarms live execution:")?.trim() ?? "";
     if (reason.length < 4) { setMsg("release-kill: a reason of at least 4 characters is required"); return; }
     setBusy("release-kill"); setMsg(null);
     try {
       const r = await apiJson<{ ok: boolean; error?: string }>("/api/admin/trading/reset-kill", {
         method: "POST", body: JSON.stringify({ reason }),
       });
-      setMsg(r.ok ? "release-kill: OK" : `release-kill: ${r.error ?? "failed"}`);
+      setMsg(r.ok ? "release-kill: OK — live execution disarmed; re-arm to resume live dispatch" : `release-kill: ${r.error ?? "failed"}`);
       onAfterStep();
     } finally { setBusy(null); }
   }

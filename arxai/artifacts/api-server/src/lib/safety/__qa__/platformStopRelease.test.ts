@@ -7,8 +7,9 @@
 //     rows, records the actor, and writes one audit row that keeps the reason
 //     and time the stop had;
 //   - it never touches the other stop (the safety-core kill switch stays
-//     engaged) and never arms anything (live arm, platform mode, venue
-//     enables unchanged);
+//     engaged) and never arms or opens anything (platform mode, venue enables
+//     unchanged); it clears the operator live arm on every row (owner
+//     decision 2026-12-04) and the audit records that the arm was set;
 //   - releasing the safety-core kill switch goes through its owner
 //     (acknowledgement still required), leaves the emergency stop engaged and
 //     is audited;
@@ -108,8 +109,11 @@ test("duplicate settings rows: engage then release clears EVERY row, records the
     assert.equal(r.killSwitchReason, null, `row ${r.id} reason cleared`);
     assert.equal(r.killSwitchEngagedAt, null, `row ${r.id} engaged-at cleared`);
     assert.equal(r.updatedByAdminId, adminId, "actor recorded");
-    // Never arms or opens anything.
-    assert.equal(r.liveBrokerExecutionArmed, true, "the live arm is unchanged");
+    // Clears the live arm (owner decision 2026-12-04); opens nothing.
+    assert.equal(r.liveBrokerExecutionArmed, false, `row ${r.id}: the live arm is cleared`);
+    assert.equal(r.liveBrokerExecutionArmedAt, null);
+    assert.equal(r.liveBrokerExecutionArmedBy, null);
+    assert.equal(r.liveBrokerExecutionArmedBridgeId, null);
     assert.equal(r.platformMode, "LIVE");
     assert.equal(r.liveEnabled, true);
   }
@@ -124,6 +128,8 @@ test("duplicate settings rows: engage then release clears EVERY row, records the
   assert.equal(bs.engaged, true);
   assert.equal(bs.reason, "qa incident", "the audit keeps the reason the stop had");
   assert.equal(bs.engagedAt, engaged.engagedAt.toISOString(), "and its engage time");
+  assert.equal(bs.liveArmWasSet, true, "the audit records that the live arm was set");
+  assert.equal((row.afterState as Record<string, unknown>).liveBrokerExecutionArmed, false);
   assert.equal((row.afterState as Record<string, unknown>).rowCount, 2);
 });
 

@@ -77,7 +77,7 @@ describe("Admin Trading Control: install-wide stops", () => {
     expect(screen.getByTestId("row-safety-core-stop").textContent).toMatch(/operator drill/);
     const summary = screen.getByTestId("text-stop-summary").textContent ?? "";
     expect(summary).toMatch(/A stop is engaged: the pre-trade Risk Governor refuses new orders/);
-    expect(summary).toMatch(/releases only the platform emergency stop; the safety-core kill switch is released on the Emergency page/);
+    expect(summary).toMatch(/releases only the platform emergency stop, and also disarms live execution \(re-arm it to resume live dispatch\); the safety-core kill switch is released on the Emergency page/);
   });
 
   it("an unreadable safety core reads 'could not be read — treated as engaged'", async () => {
