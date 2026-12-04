@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import type WebSocket from "ws";
 import { DerivPublicDataClient, DERIV_PUBLIC_DATA_URL, assertPublicDataRequest, normalizePublicTick, normalizePublicCandles } from "../derivPublicDataClient.js";
+import { publicDerivQuoteOrigin, transferAtiDerivQuoteFrame } from "../../atiDerivQuotes.js";
 
 const known = [
   { symbol: "V75", derivId: "R_75", displayName: "Volatility 75 Index" },
@@ -65,6 +66,33 @@ test("public socket uses fixed endpoint and never claims account authorization",
   assert.ok(f.sockets[0]!.sent.every(msg => !["authorize", "buy", "balance", "account_id", "token", "otp"].some(key => key in msg)));
 });
 
+test("ATI quote identity follows the released public subscription and never crosses a resubscribe", async (t) => {
+  const f = fixture({ reply: (socket, request) => {
+    if (!request.ticks) return false;
+    socket.respond(request, { tick: { symbol: request.ticks, quote: 123, bid: 122.5, ask: 123.5,
+      epoch: Math.floor(f.now() / 1000) }, subscription: { id: "venue-reused-id" } });
+    return true;
+  } });
+  t.after(() => f.client.stop());
+  const first = await f.client.subscribeTicks("R_75");
+  assert.ok(first);
+  const quote = { bid: first.bid, ask: first.ask, timestamp: new Date(first.epoch * 1000).toISOString() };
+  transferAtiDerivQuoteFrame(first, quote);
+  const anchor = publicDerivQuoteOrigin(quote);
+  assert.ok(anchor);
+  assert.equal(anchor.symbol, "R_75");
+  assert.equal(publicDerivQuoteOrigin({ ...quote }), null);
+  await f.client.unsubscribeTicks("R_75");
+  f.setNow(f.now() + 2000);
+  const second = await f.client.subscribeTicks("R_75");
+  assert.ok(second);
+  const next = { ...quote, timestamp: new Date(second.epoch * 1000).toISOString() };
+  transferAtiDerivQuoteFrame(second, next);
+  const newAnchor = publicDerivQuoteOrigin(next);
+  assert.ok(newAnchor);
+  assert.notEqual(newAnchor.streamId, anchor.streamId);
+});
+
 test("concurrent discovery, subscriptions and identical history share requests", async t => {
   const f = fixture(); t.after(() => f.client.stop());
   await Promise.all(Array.from({ length: 8 }, () => f.client.subscribeTicks("R_75")));
@@ -120,6 +148,26 @@ test("invalid, wrong, future, retrograde and conflicting equal-time ticks never 
   assert.equal(observed.length, 1); assert.equal(f.client.getCachedTick("R_75")?.quote, 124);
 });
 
+test("the cached tick's predecessor is the stream's previous published tick, bound by identity", async t => {
+  const f = fixture(); t.after(() => f.client.stop()); await f.client.subscribeTicks("R_75");
+  const first = f.client.getCachedTick("R_75")!;
+  assert.equal(f.client.getPreviousTickByDerivId("R_75", first), null, "the first tick has no predecessor");
+  f.setNow((epoch + 2) * 1000);
+  f.sockets[0]!.emit("message", JSON.stringify({ tick: { symbol: "R_75", epoch: epoch + 2, quote: 124.5 }, subscription: { id: "sub-R_75" } }));
+  const latest = f.client.getCachedTick("R_75")!;
+  assert.equal(latest.quote, 124.5);
+  assert.deepEqual(f.client.getPreviousTickByDerivId("R_75", latest), first);
+  assert.equal(f.client.getPreviousTickByDerivId("R_75", first), null, "a superseded tick is not the cached one");
+  // A retrograde tick is refused and leaves the pair unchanged.
+  f.sockets[0]!.emit("message", JSON.stringify({ tick: { symbol: "R_75", epoch: epoch + 1, quote: 1 }, subscription: { id: "sub-R_75" } }));
+  assert.equal(f.client.getCachedTick("R_75"), latest);
+  assert.deepEqual(f.client.getPreviousTickByDerivId("R_75", latest), first);
+  // Forgetting the stream forgets its history: a new subscription starts fresh.
+  await f.client.unsubscribeTicks("R_75"); await f.client.subscribeTicks("R_75");
+  const fresh = f.client.getCachedTick("R_75")!;
+  assert.equal(f.client.getPreviousTickByDerivId("R_75", fresh), null);
+});
+
 test("mismatched subscribe response is forgotten, never relabeled", async t => {
   const f = fixture({ reply: (s,r) => { if (!r.ticks) return false; s.respond(r, { tick: { symbol: "1HZ75V", quote: 99, epoch }, subscription: { id: "wrong" } }); return true; }});
   t.after(() => f.client.stop()); await assert.rejects(f.client.subscribeTicks("R_75"), /INVALID_TICK/);
@@ -156,6 +204,122 @@ test("expired discovery is refreshed by subscribed reads before ticks regain rea
   assert.equal(f.sockets[0]!.sent.filter(r => r.active_symbols).length, 2);
   assert.equal(f.client.isActiveSymbolsLoaded(), true); assert.equal(f.client.hasRecentTick(), false);
 });
+
+async function waitForHeartbeat(check: () => boolean) {
+  for (let i = 0; i < 250 && !check(); i++) await new Promise(resolve => setTimeout(resolve, 2));
+  assert.ok(check(), "Heartbeat did not reach the expected state");
+}
+
+for (const failure of ["RATE_LIMIT", "TIMEOUT"] as const) {
+  test(`a responsive socket retains its subscription across a transient discovery ${failure}`, async t => {
+    let requests = 0, retry = false, rejectPing = false;
+    const f = fixture({ pingMs: 5, requestMs: 40, reply: (socket, request) => {
+      if (request.ping && rejectPing) {
+        socket.respond(request, { error: { code: "ServiceUnavailable" } });
+        return true;
+      }
+      if (!request.active_symbols || ++requests === 1 || retry) return false;
+      if (failure === "RATE_LIMIT") socket.respond(request, { error: { code: "RateLimit" } });
+      return true;
+    } });
+    t.after(() => f.client.stop());
+    await f.client.subscribeTicks("R_75");
+    const socket = f.sockets[0]!, started = f.now();
+    const observed: number[] = [], streamIds: Array<string | undefined> = [];
+    f.client.onTick(tick => {
+      observed.push(tick.quote);
+      const quote = { timestamp: new Date(tick.epoch * 1000).toISOString(), bid: tick.bid, ask: tick.ask };
+      transferAtiDerivQuoteFrame(tick, quote);
+      streamIds.push(publicDerivQuoteOrigin(quote)?.streamId);
+    });
+    function push(quote: number) {
+      socket.emit("message", JSON.stringify({ tick: { symbol: "R_75", epoch: Math.floor(f.now() / 1000),
+        quote, bid: quote - 0.1, ask: quote + 0.1 }, subscription: { id: "sub-R_75" } }));
+    }
+    f.setNow(started + 270_000);
+    await waitForHeartbeat(() => f.client.getActiveSymbolsError() != null || socket.terminated);
+    assert.equal(socket.terminated, false);
+    push(101);
+    f.setNow(started + 301_000);
+    push(102);
+    assert.deepEqual(observed, [101]);
+    assert.equal(f.client.getCachedTick("R_75"), null);
+    retry = true;
+    await waitForHeartbeat(() => f.client.isActiveSymbolsLoaded());
+    push(103);
+    assert.deepEqual(observed, [101, 103]);
+    assert.ok(streamIds[0]);
+    assert.equal(streamIds[1], streamIds[0]);
+    assert.equal(f.sockets.length, 1);
+    assert.equal(socket.sent.filter(r => r.ticks === "R_75").length, 1);
+    rejectPing = true;
+    await waitForHeartbeat(() => socket.terminated);
+    assert.equal(f.client.isConnected(), false);
+  });
+}
+
+test("a reconnect with failed warmup resumes the requested tick stream on a later heartbeat", async t => {
+  let failDiscovery = false;
+  const f = fixture({ pingMs: 10, reconnectMs: 2, reply: (socket, request) => {
+    if (!request.active_symbols || !failDiscovery) return false;
+    socket.respond(request, { error: { code: "RateLimit" } });
+    return true;
+  } });
+  t.after(() => f.client.stop());
+  await f.client.subscribeTicks("R_75");
+  failDiscovery = true;
+  f.sockets[0]!.terminate();
+  await waitForHeartbeat(() => f.sockets.length === 2 && f.client.getActiveSymbolsError() != null);
+  assert.equal(f.client.getCachedTick("R_75"), null);
+  failDiscovery = false;
+  await waitForHeartbeat(() => f.client.getCachedTick("R_75")?.quote === 123);
+  assert.equal(f.sockets.length, 2);
+  assert.equal(f.sockets[1]!.sent.filter(r => r.ticks === "R_75").length, 1);
+});
+
+for (const renewal of ["OPEN", "SUSPENDED", "DELAYED"] as const) {
+  test(`heartbeat renews valid discovery and obeys a ${renewal} response`, async t => {
+    let notify!: (request: Message) => void;
+    const nextRequest = new Promise<Message>(resolve => { notify = resolve; });
+    let requests = 0;
+    const f = fixture({ pingMs: 5, reply: (_socket, request) => {
+      if (!request.active_symbols || ++requests === 1) return false;
+      notify(request);
+      return true;
+    } });
+    t.after(() => f.client.stop());
+    await f.client.subscribeTicks("R_75");
+    const received: number[] = [];
+    f.client.onTick(tick => received.push(tick.quote));
+    const startedAt = f.now(), socket = f.sockets[0]!;
+    function push(quote: number) {
+      socket.emit("message", JSON.stringify({ tick: { symbol: "R_75", epoch: Math.floor(f.now() / 1000), quote },
+        subscription: { id: "sub-R_75" } }));
+    }
+    f.setNow(startedAt + 270_000);
+    // Hold the renewal response to verify both sides of the hard expiry.
+    const timeout = setTimeout(() => notify({}), 500);
+    const request = await nextRequest;
+    clearTimeout(timeout);
+    assert.ok(request.active_symbols, "heartbeat must renew while the current snapshot is valid");
+    push(101);
+    assert.deepEqual(received, [101]);
+    if (renewal === "DELAYED") {
+      f.setNow(startedAt + 301_000);
+      push(102);
+      assert.deepEqual(received, [101]);
+    }
+    socket.respond(request, { active_symbols: known.map(s => ({
+      underlying_symbol: s.derivId, underlying_symbol_name: s.displayName, market: "synthetic_index",
+      exchange_is_open: 1, is_trading_suspended: s.derivId === "R_75" && renewal === "SUSPENDED" ? 1 : 0,
+    })) });
+    await settle();
+    f.setNow(startedAt + 303_000);
+    push(103);
+    assert.deepEqual(received, renewal === "SUSPENDED" ? [101] : [101, 103]);
+    assert.equal(requests, 2);
+  });
+}
 
 test("half-open ping timeout clears readiness and starts bounded reconnect", async t => {
   const f = fixture({ requestMs: 10, pingMs: 10, reconnectMs: 60_000, reply: (_s,r) => !!r.ping });
@@ -318,4 +482,91 @@ test("partial leading index buckets are omitted without shifting or altering com
 test("misaligned interior buckets are refused rather than silently repaired", () => {
   const full = { epoch: epoch - 600, open: 100, high: 110, low: 90, close: 105 };
   assert.throws(() => normalizePublicCandles([full, { ...full, epoch: epoch - 450 }], epoch * 1000, 300), /INVALID_CANDLE_ALIGNMENT/);
+});
+
+test("public tick retains only observed, coherent bid and ask prices", () => {
+  const base = { symbol: "R_75", epoch: 100, quote: 120 };
+  const read = (sides: Record<string, unknown>) => normalizePublicTick({ ...base, ...sides }, base.symbol, 100_000);
+  assert.deepEqual(read({bid: 119, ask: 121}), {...base, bid: 119, ask: 121});
+  for (const sides of [{bid: 119}, {ask: 121}, {bid: 125, ask: 121}, {bid: NaN, ask: 121}])
+    assert.deepEqual(read(sides), base);
+});
+
+test("a slightly early first quote retains its subscription and becomes visible only at the venue epoch", async t => {
+  const f = fixture({ reply: (socket, request) => {
+    if (!request.ticks) return false;
+    socket.respond(request, { tick: { symbol: request.ticks, epoch: epoch + 1, quote: 124, bid: 123, ask: 125 }, subscription: { id: "first" } });
+    return true;
+  } });
+  t.after(() => f.client.stop());
+  const seen: number[] = [];
+  f.client.onTick(tick => seen.push(tick.epoch));
+  f.setNow((epoch + 1) * 1000 - 80);
+  assert.equal(await f.client.subscribeTicks("R_75"), null);
+  assert.deepEqual(f.client.getSubscribedSymbols(), ["R_75"]);
+  f.setNow((epoch + 1) * 1000 - 1);
+  assert.equal(f.client.getCachedTick("R_75"), null);
+  assert.equal(f.client.hasRecentTick(), false);
+  assert.deepEqual(seen, []);
+  f.setNow((epoch + 1) * 1000);
+  assert.equal(f.client.getCachedTick("R_75")?.bid, 123);
+  assert.equal(f.client.getCachedTick("R_75")?.ask, 125);
+  assert.deepEqual(seen, [epoch + 1]);
+});
+
+test("forgetting a stream discards its pending quote", async t => {
+  const f = fixture();
+  t.after(() => f.client.stop());
+  await f.client.subscribeTicks("R_75");
+  f.sockets[0]!.emit("message", JSON.stringify({ tick: { symbol: "R_75", epoch: epoch+1, quote: 250 }, subscription: { id: "sub-R_75" } }));
+  await f.client.unsubscribeTicks("R_75");
+  f.setNow((epoch+1)*1000);
+  assert.equal(f.client.getCachedTick("R_75"), null);
+});
+
+test("a clock lead spanning several ticks releases each in venue order only when due", async t => {
+  const f = fixture();
+  t.after(() => f.client.stop());
+  await f.client.subscribeTicks("R_75");
+  const seen: number[] = [];
+  f.client.onTick(tick => seen.push(tick.epoch));
+  for (const delta of [3, 2, 4, 2, 60]) {
+    f.sockets[0]!.emit("message", JSON.stringify({ tick: { symbol: "R_75", epoch: epoch + delta, quote: 120 + delta }, subscription: { id: "sub-R_75" } }));
+  }
+  assert.deepEqual(seen, []);
+  f.setNow((epoch + 3) * 1000);
+  assert.equal(f.client.getCachedTick("R_75")?.epoch, epoch + 3);
+  assert.deepEqual(seen, [epoch + 2, epoch + 3]);
+  f.setNow((epoch + 61) * 1000);
+  assert.equal(f.client.getCachedTick("R_75")?.epoch, epoch + 4);
+  assert.deepEqual(seen, [epoch + 2, epoch + 3, epoch + 4]);
+});
+
+test("a next-minute candle received just before its start preserves the available history", async t => {
+  const bar = { open: 120, high: 122, low: 119, close: 121 };
+  const f = fixture({ reply: (socket, request) => {
+    if (!request.ticks_history) return false;
+    socket.respond(request, { echo_req: request, candles: [epoch - 120, epoch - 60, epoch].map(time => ({ ...bar, epoch: time })) });
+    return true;
+  } });
+  t.after(() => f.client.stop());
+  f.setNow(epoch * 1000 - 758);
+  const result = await f.client.getCandles("R_75", 60, 60);
+  assert.deepEqual(result.map(c => c.epoch), [epoch - 120, epoch - 60]);
+  assert.equal(f.client.getLastCandleAt(), new Date((epoch - 60) * 1000).toISOString());
+  f.setNow(epoch * 1000);
+  assert.equal((await f.client.getCandles("R_75", 60, 60)).at(-1)?.epoch, epoch);
+});
+
+test("a dated candle cursor can cross a closed session while the newest window stays current", async t => {
+  const f=fixture(); t.after(()=>f.client.stop());
+  await f.client.getCandles("R_75",60,200);
+  await f.client.getCandles("R_75",60,200,epoch-3600);
+  const requests=f.sockets[0]!.sent.filter(r=>r.ticks_history);
+  assert.equal(requests[0]!.adjust_start_time,undefined);
+  assert.equal(requests[1]!.end,epoch-3600);
+  assert.equal(requests[1]!.adjust_start_time,1);
+  const payload={ticks_history:"R_75",style:"candles",granularity:60,count:10,end:epoch-3600};
+  assert.throws(()=>assertPublicDataRequest({...payload,adjust_start_time:2}));
+  assert.throws(()=>assertPublicDataRequest({...payload,end:"latest",adjust_start_time:1}));
 });

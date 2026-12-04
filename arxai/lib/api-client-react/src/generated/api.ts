@@ -663,6 +663,7 @@ import type {
   RichJournalEntry,
   RichJournalEntryList,
   RiskAudit,
+  RiskEventsList,
   RiskLock,
   RiskLockInput,
   RiskLockResult,
@@ -21585,8 +21586,8 @@ export const getGetRiskEventsUrl = (params?: GetRiskEventsParams) => {
 export const getRiskEvents = async (
   params?: GetRiskEventsParams,
   options?: RequestInit,
-): Promise<VaultEventsList> => {
-  return customFetch<VaultEventsList>(getGetRiskEventsUrl(params), {
+): Promise<RiskEventsList> => {
+  return customFetch<RiskEventsList>(getGetRiskEventsUrl(params), {
     ...options,
     method: "GET",
   });

@@ -1,5 +1,45 @@
 # Latest Tier 1 measurement
 
+**TIER 1 NOT COMPLETE** at candidate `bc3495892631a901f63b93795c170d555ff213dd` (2026-12-03).
+
+- Architecture: **4 PASS, 1 FAIL, 20 UNKNOWN** of 25. PASS: `platform-safety.authority`,
+  `.source`, `.contract` and `.proof`. FAIL: `platform-safety.callers`, because three readiness
+  reads say live is available while dispatch refuses (fixed by #205, merged after this commit). UNKNOWN
+  means the full source review the rubric asks for has not been done at this commit.
+- The two earlier FAILs (`risk-governor.callers`, `broker-hub.contract`) were fixed by #191 and
+  #193. They are UNKNOWN now, not PASS, for the same reason.
+- Verification: **3/3 PASS** (types, 90/90 guards, regressions), from CI run 47195546083.
+- Operations: **5 UNKNOWN, 1 FAIL (not deployed)**; all owner actions.
+- The live-model Eleanor eval **FAILED** on `fe9a89786` (run 47058911186) and was not run on this
+  commit; see the evidence limitations.
+
+[Offline dashboard](2026-12-03-bc349589/index.html) ·
+[CSV](2026-12-03-bc349589/scorecard.csv) ·
+[Metrics](2026-12-03-bc349589/metrics.json) ·
+[Evidence and log digests](2026-12-03-bc349589/evidence.json)
+
+# Previous measurement: 2026-12-03, `fe9a89786`
+
+The text below describes that commit only.
+
+**TIER 1 NOT COMPLETE** at candidate `fe9a89786e80fc5cb47712381209a0783c05dddc` (2026-12-03).
+
+- Architecture: **0 PASS, 2 FAIL, 23 UNKNOWN** of 25. The FAILs are `risk-governor.callers`
+  and `broker-hub.contract`, on defects found at this commit (fixes open in #191 and #193).
+  UNKNOWN means only part of the changed source has been reviewed since `cc0f268d`.
+- Verification: **3/3 PASS** (types, 90/90 guards, regressions), from CI run 47058906261.
+- Operations: **5 UNKNOWN, 1 FAIL (not deployed)**; all owner actions.
+- The live-model Eleanor eval on this commit **FAILED** (run 47058911186); see the evidence limitations.
+
+[Offline dashboard](2026-12-03-fe9a8978/index.html) ·
+[CSV](2026-12-03-fe9a8978/scorecard.csv) ·
+[Metrics](2026-12-03-fe9a8978/metrics.json) ·
+[Evidence and log digests](2026-12-03-fe9a8978/evidence.json)
+
+# Previous measurement: 2026-10-26, `cc0f268d`
+
+The text below describes that commit only. It does not describe the current candidate.
+
 **TIER 1 COMPLETE — READY FOR BROKER VALIDATION** under approved Option A.
 
 - Architecture: **25/25 required gates PASS** across the five domains.

@@ -11,13 +11,17 @@
 // - It can only REFUSE execution. It can never permit or weaken any of the 16
 //   live gates downstream — those run regardless inside the existing pipeline.
 // - Scope precedence is GLOBAL > NEWS > AGENT > STRATEGY > SYMBOL. GLOBAL and
-//   NEWS use a null scopeRef (they always match). AGENT matches on agentKey,
-//   STRATEGY on the decision's setup type, SYMBOL on the traded symbol.
+//   NEWS use a null scopeRef (they always match). AGENT matches on the agent's
+//   id or key, STRATEGY on the decision's setup type, SYMBOL on the traded
+//   symbol, whatever the letter case. A scoped switch with no ref, or a STRATEGY
+//   switch when the setup is unknown, covers everything: an engaged switch must
+//   never read as ENGAGED and halt nothing.
 
 import { eq } from "drizzle-orm";
 import { db, selfTradeKillSwitchesTable } from "@workspace/db";
 
 export interface KillSwitchCheckInput {
+  agentId: number;
   agentKey: string;
   symbol?: string | null;
   strategy?: string | null;
@@ -38,6 +42,8 @@ function scopeRank(scope: string): number {
   return i < 0 ? Number.MAX_SAFE_INTEGER : i;
 }
 
+const norm = (s: string | null | undefined) => (s ?? "").trim().toUpperCase();
+
 /**
  * Return the highest-precedence engaged kill switch that covers this agent
  * context, or a not-killed verdict when none applies.
@@ -53,19 +59,20 @@ export async function assertAgentNotKilled(
   let best: KillSwitchVerdict | null = null;
   for (const r of rows) {
     let matches = false;
+    const ref = norm(r.scopeRef);
     switch (r.scope) {
       case "GLOBAL":
       case "NEWS":
         matches = true; // null scopeRef — always covers.
         break;
       case "AGENT":
-        matches = r.scopeRef === input.agentKey;
+        matches = !ref || ref === norm(input.agentKey) || ref === String(input.agentId);
         break;
       case "STRATEGY":
-        matches = !!input.strategy && r.scopeRef === input.strategy;
+        matches = !ref || !norm(input.strategy) || ref === norm(input.strategy);
         break;
       case "SYMBOL":
-        matches = !!input.symbol && r.scopeRef === input.symbol;
+        matches = !ref || !norm(input.symbol) || ref === norm(input.symbol);
         break;
       default:
         matches = false;

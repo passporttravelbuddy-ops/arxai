@@ -31,6 +31,7 @@ import {
   __resetRegimeStateForTests,
   type RegimeCandle,
 } from "../marketRegimeAuthority.js";
+import { MEASURED_EDGE } from "../../__qa__/_measuredEdgeStamp.js";
 
 const { computeFinalRead } = await import("../../marketScanner.js");
 type ScannerOpportunity = import("../../marketScanner.js").ScannerOpportunity;
@@ -62,6 +63,7 @@ function bars(count: number, opts: { start?: number; driftPerBar?: number; range
 
 function fixtureOpp(over: Partial<ScannerOpportunity> = {}): ScannerOpportunity {
   return {
+    calibration: MEASURED_EDGE, // EDGE-EVIDENCE CAP: a clean fixture has a measured edge
     symbol: "EURUSD", timeframe: "M5",
     bias: "bullish", recommendedAction: "BUY", setupType: "Continuation",
     score: 88,
@@ -179,6 +181,7 @@ test("an older window or a same-bar correction cannot advance or borrow future r
   const newer = bars(61, { driftPerBar: 1 });
   const held = resolveScannerRegime("EURUSD", "M5", newer, "mt5:bridge-1");
   assert.equal(resolveScannerRegime("EURUSD", "M5", older, "mt5:bridge-1").regime, "UNKNOWN");
+  assert.deepEqual(resolveScannerRegime("EURUSD", "M5", newer.slice(1), "mt5:bridge-1"), held);
   const correction = structuredClone(newer); correction[20]!.close += 0.01;
   assert.equal(resolveScannerRegime("EURUSD", "M5", correction, "mt5:bridge-1").regime, "UNKNOWN");
   assert.deepEqual(resolveScannerRegime("EURUSD", "M5", newer, "mt5:bridge-1"), held);

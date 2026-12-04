@@ -16,6 +16,8 @@
 //
 // Mount path: /api/me/live/*
 
+import { AMBIGUOUS_TICKET_DETAIL, positionRowIdFrom, settledClosed, targetPositionFrom } from "../lib/positions/ticketAccount.js";
+import { findLivePositionByTicket } from "../lib/positions/livePositionByTicket.js";
 import { createAccountSnapshotScheduler } from "../lib/live/accountSnapshotScheduler.js";
 import { createSseWriter } from "../lib/perf/sseWriter.js";
 import { classifyHeartbeatAgeMs, heartbeatAgeSecondsFrom, isHeartbeatAgeSecondsFresh } from "../lib/brokerHub/freshness.js";
@@ -33,7 +35,7 @@ import { tryConsumeToken } from "../lib/concurrency/rateLimit.js";
 import { userOneClickSettingsTable } from "@workspace/db";
 import { livePositionLedger, livePositionColumns } from "../lib/positions/ledger.js";
 import { selectLiveOpenPositions } from "../lib/positions/openPositions.js";
-import { getUserLiveSnapshotMarkerMs, getUserAccountConnection, listUserConnections } from "../lib/brokerHub/connections.js";
+import { getUserLiveSnapshotMarkers, getUserAccountConnection, listUserConnections } from "../lib/brokerHub/connections.js";
 import { accountFiguresOf, connectionAccountSnapshot } from "../lib/brokerHub/accountSnapshot.js";
 import { Router, type Request, type Response } from "express";
 import { and, eq } from "drizzle-orm";
@@ -60,7 +62,8 @@ import {
   updateUserSettings,
 } from "../lib/live/liveCommandPipeline.js";
 import { draftTrade, confirmTrade, dispatchTrade } from "../lib/tradeEngine/pipeline.js";
-import { liveBrokerExecutionEnabled } from "../lib/live/phaseBConfig.js";
+import { resolveLiveBrokerExecutionEnabledAsync } from "../lib/live/phaseBConfig.js";
+import { venueTradingVerdict } from "../lib/safety/tradingHalt.js";
 import { ARX_LOCK_NS, withTxAdvisoryLock } from "../lib/concurrency/advisoryLock.js";
 import {
   isSnapshotReliable,
@@ -81,6 +84,9 @@ import {
 } from "../lib/live/investorLiveBalance.js";
 import { operatorRoleFromSession } from "../lib/security/adminRoleGate.js";
 
+/** 90s — comfortably longer than the EA sync cadence. */
+const STALE_POSITION_SWEEP_MS = 90_000;
+
 const router = Router();
 
 const CONTROLLED_LIVE_TEST_PHRASE = "ENABLE LIVE TRADING" as const;
@@ -100,8 +106,9 @@ const SAFETY_ENVELOPE = {
   liveDispatchEvaluator: "evaluateLivePhaseBDispatchGate" as const,
   liveExecutionDefaultDeny: true as const,
 };
-function envelope() {
-  return { ...SAFETY_ENVELOPE, liveBrokerExecutionEnabled: liveBrokerExecutionEnabled() };
+/** Dispatch gate 1: the server env AND the operator arm (never throws; unreadable → false). */
+async function envelope() {
+  return { ...SAFETY_ENVELOPE, liveBrokerExecutionEnabled: await resolveLiveBrokerExecutionEnabledAsync() };
 }
 
 /**
@@ -136,7 +143,7 @@ async function withUserSubmitLock<T>(
       ok: false,
       error: "USER_SUBMIT_LOCKED",
       detail: "Another live submission for your account is still in flight. Wait for it to finish.",
-      ...envelope(),
+      ...(await envelope()),
     });
     return { ran: false };
   }
@@ -164,7 +171,7 @@ router.post("/me/live/arming/preview", requireUser, async (req, res) => {
   });
   // phraseDebug only goes back to admin sessions.
   const gateOut = isAdmin(req) ? gate : { ...gate, phraseDebug: undefined };
-  res.json({ gate: gateOut, confirmationPhrase: LIVE_CONFIRMATION_PHRASE, ...envelope() });
+  res.json({ gate: gateOut, confirmationPhrase: LIVE_CONFIRMATION_PHRASE, ...(await envelope()) });
 });
 
 router.post("/me/live/arming/arm", requireUser, async (req, res) => {
@@ -189,7 +196,7 @@ router.post("/me/live/arming/arm", requireUser, async (req, res) => {
   const sanitized = isAdmin(req) || result.gate == null
     ? result
     : { ...result, gate: { ...result.gate, phraseDebug: undefined } };
-  res.status(result.ok ? 200 : 409).json({ ...sanitized, ...envelope() });
+  res.status(result.ok ? 200 : 409).json({ ...sanitized, ...(await envelope()) });
 });
 
 router.post("/me/live/arming/disarm", requireUser, async (req, res) => {
@@ -197,14 +204,19 @@ router.post("/me/live/arming/disarm", requireUser, async (req, res) => {
   if (!userId) { res.status(401).json({ error: "AUTH_REQUIRED" }); return; }
   const reason = String((req.body ?? {}).reason ?? "user_disarm");
   const result = await disarmLiveForUser({ userId, reason });
-  res.json({ ...result, ...envelope() });
+  res.json({ ...result, ...(await envelope()) });
 });
 
 router.get("/me/live/arming", requireUser, async (req, res) => {
   const userId = uid(req);
   if (!userId) { res.status(401).json({ error: "AUTH_REQUIRED" }); return; }
-  const arming = await getMyArming(userId);
+  const [arming, venue] = await Promise.all([
+    getMyArming(userId),
+    // The stops, venue switch and broker operator controls dispatch enforces (never seeds).
+    venueTradingVerdict({ userId, venue: "LIVE", ifMissing: "fail_closed" }),
+  ]);
   res.json({
+    liveEntryHold: { held: !venue.allowed, reasons: venue.reasons },
     arming: arming ? {
       isArmed: arming.isArmed,
       armedAt: arming.armedAt,
@@ -220,7 +232,7 @@ router.get("/me/live/arming", requireUser, async (req, res) => {
     } : null,
     confirmationPhrase: LIVE_CONFIRMATION_PHRASE,
     hardWeeklyDrawdownPct: ARX_LIVE_HARD_WEEKLY_DRAWDOWN_PCT,
-    ...envelope(),
+    ...(await envelope()),
   });
 });
 
@@ -231,14 +243,14 @@ router.post("/me/live/kill-switch/engage", requireUser, async (req, res) => {
   if (!userId) { res.status(401).json({ error: "AUTH_REQUIRED" }); return; }
   const reason = String((req.body ?? {}).reason ?? "manual_engage");
   const result = await engageKillSwitchForUser({ userId, reason });
-  res.json({ ...result, ...envelope() });
+  res.json({ ...result, ...(await envelope()) });
 });
 
 router.post("/me/live/kill-switch/release", requireUser, async (req, res) => {
   const userId = uid(req);
   if (!userId) { res.status(401).json({ error: "AUTH_REQUIRED" }); return; }
   const result = await releaseKillSwitchForUser({ userId });
-  res.json({ ...result, ...envelope() });
+  res.json({ ...result, ...(await envelope()) });
 });
 
 // ── Live commands ──────────────────────────────────────────────────────────
@@ -267,18 +279,18 @@ router.post("/me/live/commands", requireUser, async (req, res) => {
       orderType: String(b.orderType ?? (side === "SELL" ? "MARKET_SELL" : "MARKET_BUY")), action: side,
       price: num(payload.price ?? payload.entry ?? b.price), stopLimitPrice: num(payload.stopLimitPrice ?? b.stopLimitPrice), bid, ask,
     });
-    if (!pendingCheck.ok) { res.status(400).json({ ok: false, reason: pendingCheck.code, detail: pendingCheck.detail, ...envelope() }); return; }
+    if (!pendingCheck.ok) { res.status(400).json({ ok: false, reason: pendingCheck.code, detail: pendingCheck.detail, ...(await envelope()) }); return; }
     const cls = classifyOrderType(String(b.orderType ?? ""), side);
     const reference = cls.pending
       ? (cls.kind === "STOP_LIMIT" ? num(payload.stopLimitPrice ?? b.stopLimitPrice) : num(payload.price ?? payload.entry ?? b.price))
       : (side === "BUY" ? bid : ask);
     const prot = validateProtection({ side, reference, stopLoss: num(b.stopLoss), takeProfit: num(b.takeProfit) });
-    if (!prot.ok) { res.status(400).json({ ok: false, reason: prot.code, detail: prot.detail, ...envelope() }); return; }
+    if (!prot.ok) { res.status(400).json({ ok: false, reason: prot.code, detail: prot.detail, ...(await envelope()) }); return; }
     if (cls.pending) {
       // A past / unreadable expiry is refused, never silently good-till-cancelled.
       const rawExp = payload.expirationEpoch ?? payload.expiration ?? b.expiration ?? null;
       const exp = validateExpiration(typeof rawExp === "number" || typeof rawExp === "string" ? rawExp : null);
-      if (!exp.ok) { res.status(400).json({ ok: false, reason: exp.code, detail: exp.detail, ...envelope() }); return; }
+      if (!exp.ok) { res.status(400).json({ ok: false, reason: exp.code, detail: exp.detail, ...(await envelope()) }); return; }
     }
   }
   const result = await draftTrade({ mode: "LIVE", kind: "ENTRY" }, {
@@ -295,14 +307,14 @@ router.post("/me/live/commands", requireUser, async (req, res) => {
     payload: b.payload ?? {},
     ip,
   });
-  res.status(result.ok ? 201 : 409).json({ ...result, ...envelope() });
+  res.status(result.ok ? 201 : 409).json({ ...result, ...(await envelope()) });
 });
 
 router.post("/me/live/commands/:commandId/confirm", requireUser, async (req, res) => {
   const userId = uid(req);
   if (!userId) { res.status(401).json({ error: "AUTH_REQUIRED" }); return; }
   const result = await confirmTrade({ mode: "LIVE" }, { userId, commandId: String(req.params.commandId ?? "") });
-  res.status(result.ok ? 200 : 409).json({ ...result, ...envelope() });
+  res.status(result.ok ? 200 : 409).json({ ...result, ...(await envelope()) });
 });
 
 router.post("/me/live/commands/:commandId/dispatch", requireUser, async (req, res) => {
@@ -314,7 +326,7 @@ router.post("/me/live/commands/:commandId/dispatch", requireUser, async (req, re
   // Phase B: result.ok may be true (PASS path → SENT_TO_MT5_LIVE) or false
   // (BLOCKED with the exact failing gate reason). Surface 200 either way so
   // the UI renders the full state-machine outcome including LIVE_BLOCKED.
-  res.status(200).json({ ...locked.value, ...envelope() });
+  res.status(200).json({ ...locked.value, ...(await envelope()) });
 });
 
 router.post("/me/live/commands/:commandId/cancel", requireUser, async (req, res) => {
@@ -322,7 +334,7 @@ router.post("/me/live/commands/:commandId/cancel", requireUser, async (req, res)
   if (!userId) { res.status(401).json({ error: "AUTH_REQUIRED" }); return; }
   const reason = String((req.body ?? {}).reason ?? "user_cancel");
   const result = await cancelLiveCommand({ userId, commandId: String(req.params.commandId ?? ""), reason });
-  res.status(result.ok ? 200 : 409).json({ ...result, ...envelope() });
+  res.status(result.ok ? 200 : 409).json({ ...result, ...(await envelope()) });
 });
 
 router.get("/me/live/commands", requireUser, async (req, res) => {
@@ -330,7 +342,7 @@ router.get("/me/live/commands", requireUser, async (req, res) => {
   if (!userId) { res.status(401).json({ error: "AUTH_REQUIRED" }); return; }
   const limit = Math.min(Math.max(Number(req.query.limit ?? 50), 1), 200);
   const items = await listMyLiveCommands({ userId, limit });
-  res.json({ items, count: items.length, ...envelope() });
+  res.json({ items, count: items.length, ...(await envelope()) });
 });
 
 router.get("/me/live/commands/:commandId", requireUser, async (req, res) => {
@@ -338,7 +350,7 @@ router.get("/me/live/commands/:commandId", requireUser, async (req, res) => {
   if (!userId) { res.status(401).json({ error: "AUTH_REQUIRED" }); return; }
   const row = await getMyLiveCommand(userId, String(req.params.commandId ?? ""));
   if (!row) { res.status(404).json({ error: "COMMAND_NOT_FOUND" }); return; }
-  res.json({ command: row, ...envelope() });
+  res.json({ command: row, ...(await envelope()) });
 });
 
 // ── Live pending orders — PLACE_LIVE_PENDING_ORDER rows the EA answered with a
@@ -354,11 +366,11 @@ router.get("/me/live/pending-orders", requireUser, async (req, res) => {
       ok: true, items, count: items.length,
       stateBasis: "LAST_EA_RESULT",
       note: "From the last terminal answer for each order. An order may since have filled, expired or been removed in MT5.",
-      ...envelope(),
+      ...(await envelope()),
     });
   } catch (e) {
     req.log?.error?.({ err: (e as Error).message, userId }, "live pending orders list failed");
-    res.status(500).json({ ok: false, error: "LIVE_PENDING_ORDERS_READ_FAILED", ...envelope() });
+    res.status(500).json({ ok: false, error: "LIVE_PENDING_ORDERS_READ_FAILED", ...(await envelope()) });
   }
 });
 
@@ -385,7 +397,7 @@ async function runPendingControl(req: Request, res: Response, commandType: Pendi
   let modify: { price: number | null; stopLoss: number | null; takeProfit: number | null } | undefined;
   if (commandType === MODIFY_LIVE_PENDING_ORDER) {
     const parsed = parsePendingModifyBody(b);
-    if (!parsed.ok) { res.status(400).json({ ok: false, reason: parsed.code, detail: parsed.detail, ...envelope() }); return; }
+    if (!parsed.ok) { res.status(400).json({ ok: false, reason: parsed.code, detail: parsed.detail, ...(await envelope()) }); return; }
     modify = { price: parsed.price, stopLoss: parsed.stopLoss, takeProfit: parsed.takeProfit };
   }
 
@@ -394,20 +406,20 @@ async function runPendingControl(req: Request, res: Response, commandType: Pendi
   const oneClickOn = !!settings && (!!settings.liveOneClickEnabled || !!settings.oneClickArmed);
   if (pendingControlNeedsConfirmation({ oneClickOn, confirmedByUser: b.confirmedByUser })) {
     res.status(412).json({ ok: false, reason: "CONFIRMATION_REQUIRED",
-      detail: "Confirm the change in the dialog, or turn on one-click mode.", ...envelope() });
+      detail: "Confirm the change in the dialog, or turn on one-click mode.", ...(await envelope()) });
     return;
   }
   const access = await loadAndEvaluateUserMasterLiveAccessGate(userId);
   if (access.decision === "BLOCKED") {
-    res.status(403).json({ ok: false, reason: "MASTER_LIVE_USER_ACCESS_BLOCKED", primaryReason: access.primaryReason, ...envelope() });
+    res.status(403).json({ ok: false, reason: "MASTER_LIVE_USER_ACCESS_BLOCKED", primaryReason: access.primaryReason, ...(await envelope()) });
     return;
   }
   if (!tryConsumeToken(`user:${userId}`, settings?.perUserSubmitsPerMinute ?? 20)) {
-    res.status(429).json({ ok: false, reason: "USER_SUBMIT_RATE_LIMITED", ...envelope() });
+    res.status(429).json({ ok: false, reason: "USER_SUBMIT_RATE_LIMITED", ...(await envelope()) });
     return;
   }
   const hs = await enforceSensitiveAction(kind === "cancel" ? "CLOSE_POSITION" : "LIVE_TRADE_EXECUTION", { userId, authenticated: true });
-  if (!hs.ok) { res.status(403).json({ ok: false, reason: hs.reasonCode, detail: hs.userMessage, ...envelope() }); return; }
+  if (!hs.ok) { res.status(403).json({ ok: false, reason: hs.reasonCode, detail: hs.userMessage, ...(await envelope()) }); return; }
 
   // A fresh two-sided quote for the modify side checks; none → the broker enforces them.
   let quote: { bid: number | null; ask: number | null } | null = null;
@@ -428,7 +440,7 @@ async function runPendingControl(req: Request, res: Response, commandType: Pendi
   });
   if (!draft.ok) {
     req.log.warn({ action: "SAFETY_GATE_BLOCKED", userId, targetCommandId, kind, stage: "draft", reason: draft.reason }, "trade.pending-control.blocked");
-    res.status(pendingControlRefusalStatus(draft.reason)).json({ ...draft, ...envelope() });
+    res.status(pendingControlRefusalStatus(draft.reason)).json({ ...draft, ...(await envelope()) });
     return;
   }
   // Confirm + dispatch in ONE per-user lock scope (as the live close route).
@@ -440,7 +452,7 @@ async function runPendingControl(req: Request, res: Response, commandType: Pendi
   });
   if (!locked.ran) return;
   if (locked.value.stage === "confirm") {
-    res.status(409).json({ ...locked.value.result, commandId: draft.command.commandId, ...envelope() });
+    res.status(409).json({ ...locked.value.result, commandId: draft.command.commandId, ...(await envelope()) });
     return;
   }
   const disp = locked.value.result as { ok?: boolean; primaryReason?: string; reason?: string };
@@ -449,7 +461,7 @@ async function runPendingControl(req: Request, res: Response, commandType: Pendi
   } else {
     req.log.info({ action: "COMMAND_SUBMITTED_AFTER_APPROVAL", userId, targetCommandId, commandType }, "trade.pending-control.dispatched");
   }
-  res.status(200).json({ ...locked.value.result, commandId: draft.command.commandId, ...envelope() });
+  res.status(200).json({ ...locked.value.result, commandId: draft.command.commandId, ...(await envelope()) });
 }
 
 router.post("/me/live/pending-orders/:commandId/cancel", denyInvestorExecution, requireUser, (req, res) =>
@@ -493,7 +505,7 @@ router.get("/me/live/positions", requireUser, async (req, res) => {
       snapshotReliable: false,
       notLiveReason: notLiveReason ?? ACCOUNT_NOT_IN_LIVE_MODE,
       ...modeScopeEnvelope(scope),
-      ...envelope(),
+      ...(await envelope()),
     });
     return;
   }
@@ -511,17 +523,19 @@ router.get("/me/live/positions", requireUser, async (req, res) => {
   // are flagged "broker confirmation pending". `closedAt` (set only on a
   // broker-confirmed CLOSE command) is the single authoritative closed signal.
   // READ-ONLY — nothing is mutated or auto-closed here (ALERT_ONLY).
-  const STALE_MS = 90_000; // 90s — comfortably longer than the EA sync cadence
+  const STALE_MS = STALE_POSITION_SWEEP_MS;
   const now = Date.now();
   // Reliability is driven by the bridge's "complete sweep landed" marker
   // (last_positions_snapshot_at), stamped on EVERY ingest including an empty
   // book — NOT by the newest row timestamp (which would decay to unreliable on
-  // a flat broker and pin closed rows on screen). Max across the user's
-  // non-revoked, non-demo bridges so any live bridge counts.
-  const snapshotAtMs = await getUserLiveSnapshotMarkerMs(userId);
-  const snapshotReliable = isSnapshotReliable(snapshotAtMs, STALE_MS, now);
+  // a flat broker and pin closed rows on screen). Each row is judged by its own
+  // live bridge's marker: one account's sweep cannot hide another account's
+  // open position.
+  const markers = await getUserLiveSnapshotMarkers(userId);
+  const reliableFor = (r: { bridgeConnectionId: number }) =>
+    isSnapshotReliable(markers.forBridge(r.bridgeConnectionId), STALE_MS, now);
   const classifyOf = (r: (typeof allRows)[number]) =>
-    classifyRow(r.lastSyncedAt ? new Date(r.lastSyncedAt).getTime() : null, { windowMs: STALE_MS, now, snapshotReliable });
+    classifyRow(r.lastSyncedAt ? new Date(r.lastSyncedAt).getTime() : null, { windowMs: STALE_MS, now, snapshotReliable: reliableFor(r) });
 
   const rows = includeStale ? allRows : allRows.filter((r) => {
     if (r.closedAt) return false; // closed rows never shown in open view
@@ -569,10 +583,14 @@ router.get("/me/live/positions", requireUser, async (req, res) => {
   // recent complete push) but open positions exist, the open book may not match
   // the broker yet. Surface the required "waiting for broker confirmation" copy
   // rather than hiding the positions. READ-ONLY.
+  const listedOpen = rows.filter((r) => !r.closedAt);
+  const snapshotReliable = listedOpen.length > 0
+    ? listedOpen.every(reliableFor)
+    : isSnapshotReliable(markers.latestMs, STALE_MS, now);
   const snapshotWarning: string | null =
-    !snapshotReliable && rows.some((r) => !r.closedAt) ? POSITION_SYNC_INCOMPLETE_WARNING : null;
+    !snapshotReliable && listedOpen.length > 0 ? POSITION_SYNC_INCOMPLETE_WARNING : null;
 
-  res.json({ items, count: items.length, snapshotWarning, snapshotReliable, notLiveReason: null, ...modeScopeEnvelope(scope), ...envelope() });
+  res.json({ items, count: items.length, snapshotWarning, snapshotReliable, notLiveReason: null, ...modeScopeEnvelope(scope), ...(await envelope()) });
 });
 
 // Close a live position by ticket — creates a CLOSE_LIVE_POSITION command,
@@ -582,21 +600,20 @@ router.post("/me/live/positions/:ticket/close", requireUser, async (req, res) =>
   if (!userId) { res.status(401).json({ error: "AUTH_REQUIRED" }); return; }
   const ticket = String(req.params.ticket ?? "");
   req.log.info({ action: "CLOSE_TRADE_REQUESTED", userId, ticket, scope: "live" }, "trade.close.requested");
-  const rows = await livePositionLedger.read({
-    where: and(eq(livePositionColumns.userId, userId), eq(livePositionColumns.brokerTicket, ticket)),
-    limit: 1,
-  });
-  const pos = rows[0];
+  const choice = await findLivePositionByTicket({ userId, ticket, positionRowId: positionRowIdFrom(req.body) });
+  if (!choice.ok) { res.status(409).json({ error: choice.reason, detail: AMBIGUOUS_TICKET_DETAIL, ...(await envelope()) }); return; }
+  const pos = choice.row;
   if (!pos) { res.status(404).json({ error: "POSITION_NOT_FOUND" }); return; }
+  if (settledClosed(pos)) { res.status(409).json({ error: "POSITION_ALREADY_CLOSED", ...(await envelope()) }); return; }
 
   const draft = await draftTrade({ mode: "LIVE", kind: "OPS" }, {
     userId, commandType: "CLOSE_LIVE_POSITION",
-    brokerTicket: ticket, symbol: pos.symbol, side: pos.side as "BUY" | "SELL",
+    brokerTicket: ticket, positionRowId: pos.id, symbol: pos.symbol, side: pos.side as "BUY" | "SELL",
     volume: Number(pos.volume), sourcePage: "LIVE_POSITIONS_CLOSE",
   });
   if (!draft.ok) {
     req.log.warn({ action: "SAFETY_GATE_BLOCKED", userId, ticket, stage: "draft", reason: (draft as { error?: string }).error ?? null }, "trade.close.blocked");
-    res.status(409).json({ ...draft, ...envelope() }); return;
+    res.status(409).json({ ...draft, ...(await envelope()) }); return;
   }
   // P0-1 — confirm + dispatch run inside ONE per-user lock scope so a second
   // close request for the same ticket cannot interleave between them.
@@ -610,7 +627,7 @@ router.post("/me/live/positions/:ticket/close", requireUser, async (req, res) =>
   if (locked.value.stage === "confirm") {
     const conf = locked.value.result;
     req.log.warn({ action: "SAFETY_GATE_BLOCKED", userId, ticket, stage: "confirm", reason: (conf as { error?: string }).error ?? null }, "trade.close.blocked");
-    res.status(409).json({ ...conf, ...envelope() }); return;
+    res.status(409).json({ ...conf, ...(await envelope()) }); return;
   }
   const disp = locked.value.result;
   if ((disp as { ok?: boolean }).ok === false) {
@@ -618,7 +635,7 @@ router.post("/me/live/positions/:ticket/close", requireUser, async (req, res) =>
   } else {
     req.log.info({ action: "COMMAND_SUBMITTED_AFTER_APPROVAL", userId, ticket, commandType: "CLOSE_LIVE_POSITION" }, "trade.close.dispatched");
   }
-  res.json({ ...disp, ...envelope() });
+  res.json({ ...disp, ...(await envelope()) });
 });
 
 /**
@@ -650,7 +667,7 @@ router.post("/me/live/positions/close-all", requireUser, async (req, res) => {
       }
       const draft = await draftTrade({ mode: "LIVE", kind: "OPS" }, {
         userId, commandType: "CLOSE_LIVE_POSITION",
-        brokerTicket: ticket, symbol: pos.symbol, side: pos.side as "BUY" | "SELL",
+        brokerTicket: ticket, positionRowId: pos.id, symbol: pos.symbol, side: pos.side as "BUY" | "SELL",
         volume: Number(pos.volume), sourcePage: "LIVE_POSITIONS_CLOSE_ALL",
       });
       if (!draft.ok) {
@@ -672,7 +689,7 @@ router.post("/me/live/positions/close-all", requireUser, async (req, res) => {
   const results = locked.value;
   const closed = results.filter((r) => r.ok).length;
   req.log.info({ action: "CLOSE_ALL_COMPLETED", userId, total: results.length, closed }, "trade.close-all.completed");
-  res.json({ ok: true, total: results.length, closed, results, ...envelope() });
+  res.json({ ok: true, total: results.length, closed, results, ...(await envelope()) });
 });
 
 router.post("/me/live/positions/:ticket/modify", requireUser, async (req, res) => {
@@ -686,22 +703,21 @@ router.post("/me/live/positions/:ticket/modify", requireUser, async (req, res) =
   if (newSL == null && newTP == null) {
     res.status(400).json({ error: "NO_CHANGES", detail: "Provide newStopLoss or newTakeProfit" }); return;
   }
-  const rows = await livePositionLedger.read({
-    where: and(eq(livePositionColumns.userId, userId), eq(livePositionColumns.brokerTicket, ticket)),
-    limit: 1,
-  });
-  const pos = rows[0];
+  const choice = await findLivePositionByTicket({ userId, ticket, positionRowId: positionRowIdFrom(req.body) });
+  if (!choice.ok) { res.status(409).json({ error: choice.reason, detail: AMBIGUOUS_TICKET_DETAIL, ...(await envelope()) }); return; }
+  const pos = choice.row;
   if (!pos) { res.status(404).json({ error: "POSITION_NOT_FOUND" }); return; }
+  if (settledClosed(pos)) { res.status(409).json({ error: "POSITION_ALREADY_CLOSED", ...(await envelope()) }); return; }
 
   const draft = await draftTrade({ mode: "LIVE", kind: "OPS" }, {
     userId, commandType: "MODIFY_LIVE_SLTP",
-    brokerTicket: ticket, symbol: pos.symbol, side: pos.side as "BUY" | "SELL",
+    brokerTicket: ticket, positionRowId: pos.id, symbol: pos.symbol, side: pos.side as "BUY" | "SELL",
     volume: Number(pos.volume), newStopLoss: newSL, newTakeProfit: newTP,
     sourcePage: "LIVE_POSITIONS_MODIFY",
   });
   if (!draft.ok) {
     req.log.warn({ action: "SAFETY_GATE_BLOCKED", userId, ticket, stage: "draft", reason: (draft as { error?: string }).error ?? null }, "trade.modify.blocked");
-    res.status(409).json({ ...draft, ...envelope() }); return;
+    res.status(409).json({ ...draft, ...(await envelope()) }); return;
   }
   // P0-1 — confirm + dispatch share ONE per-user lock scope.
   const locked = await withUserSubmitLock(userId, res, async () => {
@@ -714,7 +730,7 @@ router.post("/me/live/positions/:ticket/modify", requireUser, async (req, res) =
   if (locked.value.stage === "confirm") {
     const conf = locked.value.result;
     req.log.warn({ action: "SAFETY_GATE_BLOCKED", userId, ticket, stage: "confirm", reason: (conf as { error?: string }).error ?? null }, "trade.modify.blocked");
-    res.status(409).json({ ...conf, ...envelope() }); return;
+    res.status(409).json({ ...conf, ...(await envelope()) }); return;
   }
   const disp = locked.value.result;
   if ((disp as { ok?: boolean }).ok === false) {
@@ -722,7 +738,7 @@ router.post("/me/live/positions/:ticket/modify", requireUser, async (req, res) =
   } else {
     req.log.info({ action: "COMMAND_SUBMITTED_AFTER_APPROVAL", userId, ticket, commandType: "MODIFY_LIVE_SLTP" }, "trade.modify.dispatched");
   }
-  res.json({ ...disp, ...envelope() });
+  res.json({ ...disp, ...(await envelope()) });
 });
 
 // ── Controlled live test — EURUSD 0.01, typed-phrase gated, never auto-runs.
@@ -764,7 +780,7 @@ router.post("/me/live/controlled-test-trigger", requireUser, async (req, res) =>
     payload: { controlledTest: true },
     ip,
   });
-  if (!draft.ok) { res.status(409).json({ ...draft, ...envelope() }); return; }
+  if (!draft.ok) { res.status(409).json({ ...draft, ...(await envelope()) }); return; }
   // P0-1 — confirm + dispatch share ONE per-user lock scope. This endpoint
   // sends real live money; a double-submitted controlled test must not be able
   // to interleave two dispatches of the same command.
@@ -776,9 +792,9 @@ router.post("/me/live/controlled-test-trigger", requireUser, async (req, res) =>
   });
   if (!locked.ran) return;
   if (locked.value.stage === "confirm") {
-    res.status(409).json({ ...locked.value.result, ...envelope() }); return;
+    res.status(409).json({ ...locked.value.result, ...(await envelope()) }); return;
   }
-  res.json({ ...locked.value.result, commandId: draft.command.commandId, ...envelope() });
+  res.json({ ...locked.value.result, commandId: draft.command.commandId, ...(await envelope()) });
 });
 
 // ── Command status poll (for live test result display) ─────────────────────
@@ -819,14 +835,11 @@ router.get("/me/live/command-status/:commandId", requireUser, async (req, res) =
       (typeof payload?.["brokerTicket"] === "string" ? String(payload["brokerTicket"]) : null);
     let positionClosedAt: Date | string | null = null;
     if (targetTicket) {
-      const posRows = await livePositionLedger.select(
-        { closedAt: livePositionColumns.closedAt },
-        {
-          where: and(eq(livePositionColumns.userId, userId), eq(livePositionColumns.brokerTicket, targetTicket)),
-          limit: 1,
-        },
-      );
-      positionClosedAt = posRows[0]?.closedAt ?? null;
+      // The position this close was signed for; an ambiguous ticket confirms nothing.
+      const closed = await findLivePositionByTicket({
+        userId, ticket: targetTicket, positionRowId: targetPositionFrom(payload)?.positionRowId, account: cmd,
+      });
+      positionClosedAt = closed.ok ? closed.row?.closedAt ?? null : null;
     }
     const verdict = resolveLiveCloseConfirmation({
       positionClosedAt,
@@ -865,7 +878,7 @@ router.get("/me/live/settings", requireUser, async (req, res) => {
     maxSignalAgeMs: ARX_LIVE_HARD_MAX_SIGNAL_AGE_MS,
     maxClusterRiskUsd: ARX_LIVE_HARD_MAX_CLUSTER_RISK_USD,
     maxClusterPositions: ARX_LIVE_HARD_MAX_CLUSTER_POSITIONS,
-  }, ...envelope() });
+  }, ...(await envelope()) });
 });
 
 router.put("/me/live/settings", requireUser, async (req, res) => {
@@ -901,7 +914,7 @@ router.put("/me/live/settings", requireUser, async (req, res) => {
     maxSignalAgeMs: ARX_LIVE_HARD_MAX_SIGNAL_AGE_MS,
     maxClusterRiskUsd: ARX_LIVE_HARD_MAX_CLUSTER_RISK_USD,
     maxClusterPositions: ARX_LIVE_HARD_MAX_CLUSTER_POSITIONS,
-  }, ...envelope() });
+  }, ...(await envelope()) });
 });
 
 // ── Live EA heartbeat debug — surfaces the freshest non-revoked bridge for
@@ -930,7 +943,7 @@ router.get("/me/live/bridge-debug", requireUser, async (req, res) => {
       bridgeKind: "NONE" as const,
       message: "No MT5 bridge connection exists for this user. Create one in MT5 Setup → Bridge Tokens.",
       counts: { live: 0, demo: 0, mock: 0 },
-      ...envelope(),
+      ...(await envelope()),
     });
     return;
   }
@@ -1001,7 +1014,7 @@ router.get("/me/live/bridge-debug", requireUser, async (req, res) => {
       demo: nonRevoked.filter((r) => r.mode === "DEMO").length,
       mock: nonRevoked.filter((r) => r.mode === "MOCK").length,
     },
-    ...envelope(),
+    ...(await envelope()),
   });
 });
 
@@ -1040,7 +1053,7 @@ router.get("/me/live/ea-inputs", requireUser, async (req, res) => {
       ReadOnlyMode: true,
     },
     note: "ARX_LIVE_BROKER_EXECUTION_ENABLED on the server, plus EnableLiveExecution=true on the EA, plus all 16 Phase B gates passing, are all required before a live order can be dispatched.",
-    ...envelope(),
+    ...(await envelope()),
   });
 });
 
@@ -1159,6 +1172,7 @@ router.get("/me/live/refresh-snapshot", requireUser, async (req, res) => {
   // Authoritative per-connection snapshot (owner decision 16): the figures the
   // EA delivered, all-null when never synced (never a default 0).
   const acct = accountFiguresOf(connectionAccountSnapshot(conn));
+  const markers = await getUserLiveSnapshotMarkers(userId);
 
   const snapshot = buildLiveAccountSnapshot({
     userId,
@@ -1169,12 +1183,11 @@ router.get("/me/live/refresh-snapshot", requireUser, async (req, res) => {
       floatingPl: r.floatingPl, stopLoss: r.stopLoss, takeProfit: r.takeProfit,
       closedAt: r.closedAt, reconcileState: r.reconcileState,
       lastSyncedAtMs: r.lastSyncedAt ? new Date(r.lastSyncedAt).getTime() : null,
+      bridgeConnectionId: r.bridgeConnectionId,
     })),
     quotes: undefined,
     account: acct,
-    lastPositionsSnapshotAtMs: conn?.lastPositionsSnapshotAt
-      ? new Date(conn.lastPositionsSnapshotAt).getTime()
-      : null,
+    snapshotMarkerForBridge: markers.forBridge,
     now,
   });
 
@@ -1189,10 +1202,11 @@ router.get("/me/live/refresh-snapshot", requireUser, async (req, res) => {
 
   // Light reconciliation — DB open count vs bridge-reported open count.
   const dbOpenCount = posRows.length;
-  const bridgeOpenCount = conn?.lastPositionsSnapshotAt
-    ? (posRows.filter((r) => r.reconcileState !== "BROKER_ABSENT").length)
-    : dbOpenCount;
-  const ghostsDetected = Math.max(0, dbOpenCount - bridgeOpenCount);
+  // Each row is judged by its own bridge's last complete sweep. With any row
+  // whose sweep is not current, the broker's count was not read: null, not 0.
+  const sweepsCurrent = posRows.every((r) => isSnapshotReliable(markers.forBridge(r.bridgeConnectionId), STALE_POSITION_SWEEP_MS, now));
+  const ghostsDetected = sweepsCurrent ? posRows.filter((r) => (r.brokerAbsentSnapshotCount ?? 0) > 0).length : null;
+  const bridgeOpenCount = ghostsDetected == null ? null : dbOpenCount - ghostsDetected;
 
   res.json({
     ok: true,
@@ -1315,6 +1329,7 @@ router.get("/me/live/account-stream", requireUser, async (req, res) => {
       // The authoritative per-connection snapshot (owner decision 16) applies
       // exactly that rule.
       const acct = accountFiguresOf(connectionAccountSnapshot(conn));
+      const markers = await getUserLiveSnapshotMarkers(userId);
       const snapshot = buildLiveAccountSnapshot({
         userId,
         accountMode: "LIVE_SHARED",
@@ -1324,6 +1339,7 @@ router.get("/me/live/account-stream", requireUser, async (req, res) => {
           floatingPl: r.floatingPl, stopLoss: r.stopLoss, takeProfit: r.takeProfit,
           closedAt: r.closedAt, reconcileState: r.reconcileState,
           lastSyncedAtMs: r.lastSyncedAt ? new Date(r.lastSyncedAt).getTime() : null,
+      bridgeConnectionId: r.bridgeConnectionId,
         })),
         // No EA quote push yet → no fresh quotes supplied → P/L falls back to the
         // broker floating P/L from the last snapshot, labelled by its real age.
@@ -1335,9 +1351,7 @@ router.get("/me/live/account-stream", requireUser, async (req, res) => {
         // Bridge's last complete positions snapshot — used by the adapter to
         // classify broker-confirmed-absent rows for display exclusion. The
         // select-all query already fetches this column; access it directly.
-        lastPositionsSnapshotAtMs: conn?.lastPositionsSnapshotAt
-          ? new Date(conn.lastPositionsSnapshotAt).getTime()
-          : null,
+        snapshotMarkerForBridge: markers.forBridge,
         now: Date.now(),
       });
       const partsOn = await fetchInvestorBalanceParts(userId);

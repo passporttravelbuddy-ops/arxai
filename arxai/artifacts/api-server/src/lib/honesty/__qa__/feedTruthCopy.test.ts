@@ -28,9 +28,11 @@ import {
   projectOpportunitiesForViewer,
   viewerSeesSimulatorDetail,
 } from "../feedTruthCopy.js";
+import { MEASURED_EDGE } from "../../__qa__/_measuredEdgeStamp.js";
 
 function opp(over: Partial<ScannerOpportunity> = {}): ScannerOpportunity {
   return {
+    calibration: MEASURED_EDGE, // EDGE-EVIDENCE CAP: a clean fixture has a measured edge
     symbol: "EURUSD",
     timeframe: "M5",
     bias: "bullish",

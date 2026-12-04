@@ -249,8 +249,46 @@ describe("legacy scanner result card — final read NO_TRADE", () => {
 // raw BUY + HOT_SETUP signal ("This looks like a possible buy setup."). The
 // ticket is told the final read withheld the setup reason, so it shows the
 // same note as the card. The signal itself (what an order records) is unchanged.
+describe("legacy scanner result card — the spread rule names its venue", () => {
+  it("says the spread was not checked when no MT5 quote of yours exists", async () => {
+    rowOverrides = { finalRead: { label: "TRADE_WATCH" }, rulesUnchecked: ["spread_acceptable"],
+      spreadCheck: { status: "UNCHECKED", venue: null, costR: null, limit: 0.1, reason: "not checked: your MT5 bridge is not streaming a quote for this market" } };
+    globalFeed = envelope("all", ["EURUSD"]);
+    render(<MarketScanner />); await settle();
+    expect(screen.getByTestId("scanner-spread-EURUSD-M15").textContent)
+      .toBe("Spread not checked: your MT5 bridge is not streaming a quote for this market.");
+  });
+  it("shows the pass measured on your MT5 quote", async () => {
+    rowOverrides = { finalRead: { label: "TRADE_WATCH" }, rulesPassed: ["spread_acceptable"],
+      spreadCheck: { status: "PASSED", venue: "YOUR_MT5", costR: 0.05, limit: 0.1, reason: "the spread on your MT5 quote costs 5% of this trade's risk (spread 0.0001 against a stop 0.002 away; limit 10%)" } };
+    globalFeed = envelope("all", ["EURUSD"]);
+    render(<MarketScanner />); await settle();
+    expect(screen.getByTestId("scanner-spread-EURUSD-M15").textContent).toMatch(/on your MT5 quote costs 5% of this trade's risk \(spread 0\.0001 against a stop 0\.002 away; limit 10%\)/);
+  });
+  it("a failure stays in the avoid reason, not repeated as a pass", async () => {
+    rowOverrides = { finalRead: { label: "NO_TRADE" }, recommendedAction: "WAIT", rulesFailed: ["spread_acceptable"],
+      reasonToAvoid: "Not passing: the spread on your MT5 quote costs 11% of this trade's risk, too much for this stop (spread 15.78 against a stop 150 away; limit 10%).",
+      spreadCheck: { status: "FAILED", venue: "YOUR_MT5", costR: 0.1052, limit: 0.1, reason: "the spread on your MT5 quote costs 11% of this trade's risk, too much for this stop (spread 15.78 against a stop 150 away; limit 10%)" } };
+    globalFeed = envelope("all", ["EURUSD"]);
+    render(<MarketScanner />); await settle();
+    expect(screen.queryByTestId("scanner-spread-EURUSD-M15")).toBeNull();
+    expect(screen.getByText(/costs 11% of this trade's risk, too much for this stop/)).toBeTruthy();
+  });
+});
+
 describe("legacy scanner result card — the trade ticket under a withheld final read", () => {
   const lastModal = () => modalProps[modalProps.length - 1];
+
+  it("updates the open ticket when the same levels acquire a new final read", async () => {
+    rowOverrides = { finalRead: { label: "TRADE_WATCH" } };
+    globalFeed = envelope();
+    render(<MarketScanner />); await settle();
+    fireEvent.click(screen.getByTestId("scanner-buy-EURUSD")); await settle();
+    rowOverrides = { finalRead: { label: "NO_TRADE", reasons: ["The market closed."] } };
+    globalFeed = envelope();
+    await settle(5100);
+    expect(lastModal().setupReasonWithheld).toEqual({ label: "No trade", reasons: ["The market closed."] });
+  });
 
   for (const button of ["Trade Setup", "BUY", "SELL"] as const) {
     it(`${button} on a NO_TRADE row opens the ticket with the setup reason withheld`, async () => {

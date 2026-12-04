@@ -19,9 +19,11 @@ import {
   type ScannerHistoricalContext,
 } from "../marketScanner.js";
 import type { TrendlineScannerImpact } from "@workspace/domain/market";
+import { MEASURED_EDGE } from "./_measuredEdgeStamp.js";
 
 function opp(over: Partial<ScannerOpportunity> = {}): ScannerOpportunity {
   return {
+    calibration: MEASURED_EDGE, // EDGE-EVIDENCE CAP: a clean fixture has a measured edge
     symbol: "EURUSD",
     timeframe: "M5",
     bias: "bullish",
@@ -195,4 +197,43 @@ test("a trendline cannot lift a NO_TRADE / simulator read upward", () => {
   // Simulator floors to LOW; a supportive trendline cannot raise it.
   assert.equal(r.confidence, "LOW");
   assert.notEqual(r.label, "TRADE_WATCH");
+});
+
+test("a wait headline names the candle interval and observed confirmation level", () => {
+  const read = computeFinalRead(opp({ trendlineImpact: impact({ labelHint: "break_unconfirmed" }), trendlineConfirmationLevel: 105.75 }));
+  assert.equal(read.label, "WAIT_FOR_CONFIRMATION");
+  assert.match(read.headline, /M5 candle to close beyond the trendline at 105\.75/);
+  const forming = computeFinalRead(opp({ trendlineImpact: impact({ labelHint: "forming_line" }), trendlineConfirmationLevel: 105.75 }));
+  assert.match(forming.headline, /third touch of the trendline at 105.75/);
+  const missing = computeFinalRead(opp({ trendlineImpact: impact({ labelHint: "retest_watch" }) }));
+  assert.match(missing.headline, /retest the trendline and hold on a closed M5 candle/);
+  assert.doesNotMatch(missing.headline, /undefined|NaN/);
+});
+
+test("only a confirmed live direction names the entry, stop and target", () => {
+  const ready = computeFinalRead(opp({ ...READABLE, recommendedAction: "BUY" }));
+  assert.equal(ready.label, "TRADE_WATCH");
+  assert.match(ready.headline, /BUY setup.*entry at 1.1, stop at 1.09, target at 1.12/);
+  const stale = computeFinalRead(opp({ ...READABLE, dataSource: "STALE_FEED" }));
+  assert.doesNotMatch(stale.headline, /Reference entry/);
+});
+
+test("a confirmed line awaiting momentum gives the actual directional test", () => {
+  const read = computeFinalRead(opp({ ...READABLE, trendlineImpact: impact({ labelHint: "needs_confirmation" }),
+    trendlineTrigger: { name: "Ascending Support", bias: "bullish", side: "neutral", confirmed: true, reclaimed: false } }));
+  assert.equal(read.label, "WAIT_FOR_CONFIRMATION");
+  assert.match(read.headline, /closes higher than the previous close with a range above 1.5× the 20-bar average/);
+});
+
+test("a structure transition explains the actual level and candle to recheck", () => {
+  const read = computeFinalRead(opp({
+    ...READABLE, trendlineImpact: impact({ labelHint: "trend_changed" }),
+    trendlineTransition: { reason: "Support broke and highs are rolling over.", to: "downtrend" },
+    trendlineConfirmationLevel: 1.09567,
+  }));
+  assert.equal(read.label, "WAIT_FOR_CONFIRMATION");
+  assert.match(read.headline, /Support broke/);
+  assert.match(read.headline, /M5 candle closes below the trendline/);
+  assert.match(read.headline, /1\.09567/);
+  assert.doesNotMatch(read.headline, /just printed/);
 });

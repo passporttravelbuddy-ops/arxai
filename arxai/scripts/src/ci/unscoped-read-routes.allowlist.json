@@ -1,0 +1,8 @@
+{
+  "_doc": "GET routes with no user or role check that query a table with an owner column, each reviewed as safe for any signed-in user. scripts/src/ci/check-unscoped-read-routes.ts fails on a new one or a stale entry.",
+  "routes": {
+    "multiTimeframe.ts GET /multi-timeframe/history": "Market analysis per symbol. The only writer (POST /multi-timeframe/generate) never sets user_id, so every row is platform data. Reviewed 2026-12-02.",
+    "multiTimeframe.ts GET /multi-timeframe/latest": "Market analysis per symbol. The only writer (POST /multi-timeframe/generate) never sets user_id, so every row is platform data. Reviewed 2026-12-02.",
+    "newsCalendar.ts GET /news-risk/latest": "News-risk score per symbol from the economic calendar. The writer never sets user_id, so every row is platform data. Reviewed 2026-12-02."
+  }
+}

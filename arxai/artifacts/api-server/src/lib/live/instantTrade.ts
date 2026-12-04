@@ -26,6 +26,7 @@
 // unchanged. Phase 5: `"paper"` was removed from the production mode
 // union; the route layer rejects `accountMode=paper` with the canonical
 // "Paper Trading has been removed" 400 before this helper runs.
+import { findLivePositionByTicket } from "../positions/livePositionByTicket.js";
 import { livePositionLedger, livePositionColumns, type LivePositionRow } from "../positions/ledger.js";
 import { selectLiveOpenPositions } from "../positions/openPositions.js";
 import { db, userOneClickSettingsTable, oneClickAuditTable, eleanorCommandsTable } from "@workspace/db";
@@ -35,7 +36,7 @@ import { loadAndEvaluateUserMasterLiveAccessGate } from "../mt5/userMasterLiveAc
 import { ARX_LOCK_NS, withTxAdvisoryLock } from "../concurrency/advisoryLock.js";
 import { tryConsumeToken, checkSymbolCooldown } from "../concurrency/rateLimit.js";
 import { draftTrade, confirmTrade, dispatchTrade } from "../tradeEngine/pipeline.js";
-import { liveBrokerExecutionEnabled } from "./phaseBConfig.js";
+import { resolveLiveBrokerExecutionEnabledAsync } from "./phaseBConfig.js";
 import { resolveBrokerSymbol } from "../mt5/symbolDirectory.js";
 import { recordManualAaciAdvisory } from "../aaci/manualAdvisory.js";
 import { MANAGEMENT_TARGET_SOURCE, ManagementTargetError, resolveManagementTarget,
@@ -74,6 +75,8 @@ export type InstantTradeIntent = {
   stopLimitPrice?: number | null;
   expiration?: string | null;
   positionId?: string;
+  /** The stored position row, when the caller has it (a ticket alone may be on two accounts). */
+  positionRowId?: number;
   newStopLoss?: number | null;
   newTakeProfit?: number | null;
   oneClick?: boolean;
@@ -558,7 +561,7 @@ async function executeOpen(args: {
     ip, ua,
     metadata: {
       intent, stage: stage.stage, commandId: (stage as { commandId?: string }).commandId ?? null,
-      noSlOverrideApplied: noSlOverride, serverLiveExecutionEnabled: liveBrokerExecutionEnabled(),
+      noSlOverrideApplied: noSlOverride, serverLiveExecutionEnabled: await resolveLiveBrokerExecutionEnabledAsync(),
       primaryReason: draftR?.primaryReason ?? draftR?.blockReason ?? draftR?.reason ?? null,
     },
   });
@@ -591,10 +594,9 @@ async function resolveInstantManagementPosition(userId: number, intent: InstantT
   const attributed = intent.source === "self_trade" || intent.selfTradeAgentId != null ||
     intent.selfTradeDecisionId != null || intent.selfTradeManagement != null;
   if (!attributed) {
-    const [position] = await livePositionLedger.read({
-      where: and(eq(livePositionColumns.userId, userId), eq(livePositionColumns.brokerTicket, intent.positionId!)), limit: 1,
-    });
-    return { position, target: undefined as ManagementTarget | undefined };
+    const choice = await findLivePositionByTicket({ userId, ticket: intent.positionId!, positionRowId: intent.positionRowId });
+    if (!choice.ok) throw new ManagementTargetError(choice.reason);
+    return { position: choice.row ?? undefined, target: undefined as ManagementTarget | undefined };
   }
   if (intent.source !== "self_trade" || !intent.selfTradeManagement) throw new ManagementTargetError("MANAGEMENT_TARGET_REQUIRED");
   const facts = await resolveManagementTarget(userId, intent.selfTradeManagement);
@@ -708,6 +710,7 @@ async function executeModify(args: {
     userId,
     commandType: "MODIFY_LIVE_SLTP",
     brokerTicket: intent.positionId,
+    ...(target ? {} : { positionRowId: row.id }),
     symbol: row.symbol,
     side: row.side as "BUY" | "SELL",
     volume: Number(row.volume),
@@ -759,6 +762,7 @@ async function closeOnePosition(args: {
     userId,
     commandType: "CLOSE_LIVE_POSITION",
     brokerTicket: position.brokerTicket,
+    ...(managementTarget ? {} : { positionRowId: position.id }),
     symbol: position.symbol,
     side: position.side as "BUY" | "SELL",
     volume: closeVolume ?? Number(position.volume),
@@ -818,5 +822,5 @@ export async function validateInstant(args: {
     return { ok: false, httpStatus: 403, error: "MASTER_LIVE_USER_ACCESS_BLOCKED", primaryReason: access.primaryReason };
   }
   await audit("PASS");
-  return { ok: true, action: intent.action, detail: { validate: true, serverLiveExecutionEnabled: liveBrokerExecutionEnabled() } };
+  return { ok: true, action: intent.action, detail: { validate: true, serverLiveExecutionEnabled: await resolveLiveBrokerExecutionEnabledAsync() } };
 }

@@ -21,7 +21,10 @@ function signal() {
 async function snapshot(scanner = signal(), over: Partial<TruthSnapshotDeps> = {}) {
   return buildSymbolTruthSnapshot("EURUSD", "M15", 1, {
     getChartCandlesFn: async () => fixture.chart as never, buildNewsFn: absent,
-    evaluateScalpFn: absent, computeTimingFn: absent, buildScannerFn: async () => scanner, ...over,
+    evaluateScalpFn: absent, computeTimingFn: absent, buildScannerFn: async () => scanner,
+    // Pin the snapshot clock to the fixture clock: NOW is fixed at import, and a
+    // slow CI run must not age the fixture past the 30 s build TTL or an M5 bar.
+    nowFn: () => NOW, ...over,
   });
 }
 const quietTiming = { computeNewsHeatFn: async () => ({ phase: "NONE", eventName: null, minutesUntil: null, minutesSince: null, eventType: "none", surpriseScore: null, heatAdjustment: 0, blocksTrade: false }) as never,
@@ -47,7 +50,9 @@ test("real timing producer rejects old ascending bars and stale quote despite cu
 test("current real timing output keeps source/bar observation separate from generation and has no geometry-only BUY", async () => {
   const timing = await computeTimingRead({ symbol: "EURUSD", timeframe: "M15", persistSnapshot: false }, { ...quietTiming, routeCandlesFn: async () => fixture.result, routeQuoteFn: async () => fixture.quote });
   assert.equal(timing.marketEvidence?.lastClosedCandleAt, fixture.evidence.lastClosedCandleAt);
-  const result = await snapshot(signal(), { buildScannerFn: absent, computeTimingFn: async () => timing });
+  // The real timing producer stamps generatedAt from the real clock, so this
+  // snapshot must read the real clock too (a pinned NOW would see a future build).
+  const result = await snapshot(signal(), { buildScannerFn: absent, computeTimingFn: async () => timing, nowFn: () => Date.now() });
   assert.equal(result.components.timing.present, true); assert.equal(result.components.timing.asOf, fixture.evidence.lastClosedCandleAt);
   assert.equal(result.verdict.bestAction, "WATCH_ONLY"); assert.equal(result.levels.withheld, true);
 });
@@ -127,7 +132,8 @@ test("M5 scalp/flame votes match M5 only, expire honestly and never recast M15",
     marketEvidence: { ...f.evidence, userId: 1 }, direction: "BUY", status: "READY", flame: { blind: false, readDirection: "BUY", flameStage: "IGNITING", freshness: "FRESH" } };
   let passedScalp: unknown;
   const deps: Partial<TruthSnapshotDeps> = { getChartCandlesFn: async () => f.chart as never, buildNewsFn: absent, computeTimingFn: absent,
-    evaluateScalpFn: async () => scalp as never, buildScannerFn: async (_uid, _args, options) => { passedScalp = options?.scalp; return null as never; } };
+    evaluateScalpFn: async () => scalp as never, buildScannerFn: async (_uid, _args, options) => { passedScalp = options?.scalp; return null as never; },
+    nowFn: () => NOW };
   const m5 = await buildSymbolTruthSnapshot("EURUSD", "M5", 1, deps);
   assert.equal(m5.components.flame.present, true); assert.equal(m5.components.scalp.present, true); assert.equal(passedScalp, scalp);
   const m15 = await buildSymbolTruthSnapshot("EURUSD", "M15", 1, { ...deps, getChartCandlesFn: async () => fixture.chart as never });
@@ -141,7 +147,7 @@ test("a valid Deriv public forming candle remains chart context while votes use 
   const read = prepareMarketRead(f.result, "V50", "M15", NOW)!;
   assert.equal(read.evidence.source, "deriv_public"); assert.equal(read.openClosed.length, 80);
   const valid = { ...signal(), symbol: "V50", marketEvidence: { ...read.evidence, userId: 1 } };
-  const result = await buildSymbolTruthSnapshot("V50", "M15", 1, { getChartCandlesFn: async () => f.chart as never, buildNewsFn: absent, evaluateScalpFn: absent, computeTimingFn: absent, buildScannerFn: async () => valid });
+  const result = await buildSymbolTruthSnapshot("V50", "M15", 1, { getChartCandlesFn: async () => f.chart as never, buildNewsFn: absent, evaluateScalpFn: absent, computeTimingFn: absent, buildScannerFn: async () => valid, nowFn: () => NOW });
   assert.equal(result.components.scanner.present, true);
   // The forming candle stays chart context (its close is the newest price), but
   // its scheduled future close is not an observation: lastCandleAt is the

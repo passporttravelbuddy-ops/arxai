@@ -27,11 +27,11 @@ mock.module("../../positions/ledger.js", {
   },
 });
 let governedTickets: string[] = [];
-// Two reads: placed pending orders ({ id, t }: none here, so no fill is
-// recorded and update is never reached) and governed fills ({ t }).
+// One read: the trader's governed entries under the reported tickets.
 const fakeDb = {
-  select: (fields: Record<string, unknown>) => ({ from: () => ({ where: async () =>
-    "id" in fields ? [] : governedTickets.map((t) => ({ t })) }) }),
+  select: () => ({ from: () => ({ where: async () => governedTickets.map((t, i) => ({
+    id: i + 1, t, status: "FILLED_DEMO", commandType: "PLACE_MARKET_ORDER", payload: { side: "BUY" },
+    bridgeConnectionId: 1, accountLogin: null, routedViaMaster: false })) }) }),
   update: () => { throw new Error("no placed pending order exists in these fixtures"); },
 };
 mock.module("@workspace/db", { namedExports: { ...database, db: fakeDb } });

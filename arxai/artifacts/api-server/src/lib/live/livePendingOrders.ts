@@ -10,8 +10,10 @@
 // What "working" means here, and why each exclusion is honest:
 //   • status LIVE_FILLED / LIVE_ACKNOWLEDGED / LIVE_PARTIALLY_FILLED with a broker
 //     ticket — the EA answered the PLACE_PENDING with the order ticket
-//     (mapBridgedLiveOutcome maps a ticketed PLACED to LIVE_FILLED; for a
-//     pending order that means "placed at the broker", not "a position opened").
+//     (mapBridgedLiveOutcome maps a ticketed PLACED pending order to
+//     LIVE_ACKNOWLEDGED; older rows say LIVE_FILLED. Either means "placed at
+//     the broker", not "a position opened"). The Risk Governor counts these
+//     as pending exposure (riskGovernor/enforce.ts restingLivePendingInFlight).
 //   • NOT when a live position carries the same ticket — MT5 gives the position
 //     opened by a pending order the order's ticket, so the order has filled.
 //   • NOT after its own expiration time.
@@ -20,6 +22,7 @@
 // the terminal.
 import { db, arxLiveCommandsTable } from "@workspace/db";
 import { and, desc, eq, inArray, isNotNull, sql } from "drizzle-orm";
+import { sameBrokerAccountRef } from "../positions/ticketAccount.js";
 import { livePositionLedger, livePositionColumns } from "../positions/ledger.js";
 
 import { WORKING_PENDING_STATUSES, selectWorkingPendingOrders, type LivePendingOrderView } from "./livePendingOrdersView.js";
@@ -40,6 +43,9 @@ export async function listMyLivePendingOrders(userId: number, nowMs: number = Da
     brokerTicket: arxLiveCommandsTable.brokerTicket,
     payload: arxLiveCommandsTable.payload,
     createdAt: arxLiveCommandsTable.createdAt,
+    bridgeConnectionId: arxLiveCommandsTable.bridgeConnectionId,
+    accountLogin: arxLiveCommandsTable.accountLogin,
+    brokerServer: arxLiveCommandsTable.brokerServer,
   }).from(arxLiveCommandsTable)
     .where(and(
       eq(arxLiveCommandsTable.userId, userId),
@@ -55,10 +61,18 @@ export async function listMyLivePendingOrders(userId: number, nowMs: number = Da
   const positionTickets = new Set<string>();
   if (tickets.length > 0) {
     const pos = await livePositionLedger.select(
-      { brokerTicket: livePositionColumns.brokerTicket },
+      {
+        brokerTicket: livePositionColumns.brokerTicket,
+        bridgeConnectionId: livePositionColumns.bridgeConnectionId,
+        accountLogin: livePositionColumns.accountLogin,
+        brokerServer: livePositionColumns.brokerServer,
+      },
       { where: and(eq(livePositionColumns.userId, userId), inArray(livePositionColumns.brokerTicket, tickets)) },
     );
-    for (const p of pos) if (p.brokerTicket) positionTickets.add(String(p.brokerTicket));
+    // A position on another account with this number is not this order's fill.
+    for (const p of pos) {
+      if (recent.some((r) => r.brokerTicket === p.brokerTicket && sameBrokerAccountRef(r, p) !== false)) positionTickets.add(String(p.brokerTicket));
+    }
   }
   // Cancel / modify from ARX: the latest broker-confirmed modify of each order
   // (its tracked levels) and any control still in flight.

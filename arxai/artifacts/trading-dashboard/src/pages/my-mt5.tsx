@@ -69,7 +69,12 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
     headers: { "content-type": "application/json", ...(init?.headers || {}) },
     ...init,
   });
-  if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
+  if (!res.ok) {
+    // Show the server's own explanation when it gives one (e.g. one MT5
+    // connection per trader), else the status line.
+    const body = await res.json().catch(() => null) as { message?: unknown } | null;
+    throw new Error(typeof body?.message === "string" ? body.message : `${res.status} ${res.statusText}`);
+  }
   return res.json() as Promise<T>;
 }
 
@@ -216,7 +221,7 @@ export default function MyMt5Page() {
       setNewConnName("");
       await refresh();
     } catch (e) {
-      toast({ title: "Create failed", description: String(e), variant: "destructive" });
+      toast({ title: "Create failed", description: e instanceof Error ? e.message : String(e), variant: "destructive" });
     }
   }
   async function regenerate(id: number) {
@@ -226,7 +231,7 @@ export default function MyMt5Page() {
       setRevealedToken({ raw: r.rawToken, connId: r.id });
       await refresh();
     } catch (e) {
-      toast({ title: "Regenerate failed", description: String(e), variant: "destructive" });
+      toast({ title: "Regenerate failed", description: e instanceof Error ? e.message : String(e), variant: "destructive" });
     }
   }
   async function revoke(id: number) {

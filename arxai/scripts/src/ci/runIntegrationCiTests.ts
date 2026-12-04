@@ -70,6 +70,8 @@ export interface IntegrationLaneTest {
 // (`check-test-scripts-wired.ts`) imports this list so the ALLOWLIST and this
 // lane can never silently drift apart.
 export const INTEGRATION_LANE_TESTS: readonly IntegrationLaneTest[] = [
+  { pkg: "@workspace/api-server", script: "test:investor-research" },
+  { pkg: "@workspace/api-server", script: "test:forecast-integrity" },
   // Structural receipt persistence must run against an explicitly named local
   // disposable DB. Set ARX_STRUCTURAL_TEST_DATABASE_URL as well as DATABASE_URL;
   // the test refuses to skip in CI/release when this dedicated URL is missing.
@@ -166,6 +168,12 @@ export const INTEGRATION_LANE_TESTS: readonly IntegrationLaneTest[] = [
   { pkg: "@workspace/api-server", script: "test:self-trade-accounting-postgres" },
   { pkg: "@workspace/api-server", script: "test:backtest-evidence:postgres" },
   { pkg: "@workspace/api-server", script: "test:result-evidence-postgres" },
+  // Broker history volume and full-history repair over the lane's provisioned
+  // local database (both refuse to run against anything but 127.0.0.1/localhost).
+  { pkg: "@workspace/api-server", script: "test:history-postgres" },
+  // ATI shadow / regime / guardian / round-trip / portfolio-risk evidence over
+  // a real cluster (runAtiShadowPostgres.mjs), same disposable-cluster rules.
+  { pkg: "@workspace/api-server", script: "test:ati-shadow-postgres" },
   { pkg: "@workspace/api-server", script: "test:product-role" },
   { pkg: "@workspace/api-server", script: "test:mt5-broker-feed" },
   { pkg: "@workspace/api-server", script: "test:live-outcome-map" },
@@ -260,6 +268,9 @@ export const INTEGRATION_LANE_TESTS: readonly IntegrationLaneTest[] = [
   // user_risk_events audit row for each.
   { pkg: "@workspace/api-server", script: "test:risk-governor-rules" },
   { pkg: "@workspace/api-server", script: "test:risk-governor-pipelines" },
+  { pkg: "@workspace/api-server", script: "test:live-ticket-per-account" },
+  { pkg: "@workspace/api-server", script: "test:demo-position-tracking" },
+  { pkg: "@workspace/api-server", script: "test:order-path-limits" },
   { pkg: "@workspace/api-server", script: "test:risk-governor-automation" },
   // Position Guardian: the post-fill protection check case by case, then on a
   // real DB — governed stop vs broker stop, restore through the governed
@@ -288,6 +299,7 @@ export const INTEGRATION_LANE_TESTS: readonly IntegrationLaneTest[] = [
   { pkg: "@workspace/api-server", script: "test:simulated-open" },
   // Owner decision 15: My Trades DEMO opens use the governed DEMO pipeline; LIVE stays refused.
   { pkg: "@workspace/api-server", script: "test:my-trades-demo-open" },
+  { pkg: "@workspace/api-server", script: "test:self-trade-loss-cap" },
   { pkg: "@workspace/api-server", script: "test:oms-governance" },
   // Audit round 3 (2026-11-04): per-user replay/onboarding ownership and
   // per-user mt5_state rows. Real rows and transactions; no offline equivalent.
@@ -321,6 +333,7 @@ export const INTEGRATION_LANE_TESTS: readonly IntegrationLaneTest[] = [
   { pkg: "@workspace/api-server", script: "test:trading-on-by-default" },
   { pkg: "@workspace/api-server", script: "test:platform-switches" },
   { pkg: "@workspace/api-server", script: "test:platform-stop-release" },
+  { pkg: "@workspace/api-server", script: "test:arming-keeps-trader-stop" },
   { pkg: "@workspace/api-server", script: "test:legacy-gates-action-aware" },
   { pkg: "@workspace/api-server", script: "test:shared-live-pause" },
   // Task #660 — Profit Mission Phase 1 route per-user isolation + no-secret-leak

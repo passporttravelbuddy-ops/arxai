@@ -33,6 +33,8 @@ export interface GovernedProtection {
   ticket: string;
   symbol: string;
   side: "BUY" | "SELL";
+  /** LIVE: the stored position row this governs (a ticket may be on two accounts). */
+  positionRowId?: number | null;
   /** Lots ARX governs now: the filled entry volume less approved partial closes. */
   lots: number;
   /** Lots the entry asked for, and the lots it filled (before any close). */

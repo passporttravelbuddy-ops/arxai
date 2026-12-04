@@ -33,6 +33,8 @@ import { checkSharedBridgeReconciliation } from "./check-shared-bridge-reconcili
 import { checkRealizedPnlDownstreamGuard } from "./check-realized-pnl-downstream-guard.js";
 import { checkEaInputsTelemetry } from "./check-ea-inputs-telemetry.js";
 import { checkProductRoleEnforcement } from "./check-product-role-enforcement.js";
+import { checkUnscopedWriteRoutes } from "./check-unscoped-write-routes.js";
+import { checkUnscopedReadRoutes } from "./check-unscoped-read-routes.js";
 import { checkInvestorNoGuaranteedReturn } from "./check-investor-no-guaranteed-return.js";
 import { checkInvestorPerformanceMetrics } from "./check-investor-performance-metrics.js";
 import { checkInvestorEquitySeries } from "./check-investor-equity-series.js";
@@ -88,6 +90,7 @@ import { checkSingleRiskLimitSource } from "./check-single-risk-limit-source.js"
 import { checkBrokerReadAdapterSingleFactory } from "./check-broker-read-adapter-single-factory.js";
 import { checkSingleBrokerStateSource } from "./check-single-broker-state-source.js";
 import { checkSingleBridgeFreshnessSource } from "./check-single-bridge-freshness-source.js";
+import { checkDirectionEdgeSource } from "./check-direction-edge-source.js";
 // NOTE: `check-no-user-facing-paper-only.ts` exists as a future guard but
 // is intentionally NOT registered yet — it finds 65 pre-existing UI
 // strings (login.tsx, onboarding.tsx, my-paper-trades.tsx, etc.) that are
@@ -130,6 +133,8 @@ const checks: Array<() => CheckResult> = [
   checkRealizedPnlDownstreamGuard,
   checkEaInputsTelemetry,
   checkProductRoleEnforcement,
+  checkUnscopedWriteRoutes,
+  checkUnscopedReadRoutes,
   checkInvestorNoGuaranteedReturn,
   checkInvestorPerformanceMetrics,
   checkInvestorEquitySeries,
@@ -184,6 +189,7 @@ const checks: Array<() => CheckResult> = [
   checkBrokerReadAdapterSingleFactory,
   checkSingleBrokerStateSource,
   checkSingleBridgeFreshnessSource,
+  checkDirectionEdgeSource,
 ];
 
 let failed = 0;

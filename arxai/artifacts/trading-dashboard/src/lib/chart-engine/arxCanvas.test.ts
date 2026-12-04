@@ -2,6 +2,7 @@ import { ArxCanvasAdapter } from "./arxCanvasAdapter";
 import { marketAxisTimeLabel } from "./chartTimeZone";
 import { beforeEach, afterEach, describe, it, expect, vi } from "vitest";
 import {
+  arrangeLevelTags,
   createChart,
   CandlestickSeries,
   createSeriesMarkers,
@@ -41,6 +42,18 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 describe("ARX renderer market-data and viewport contract", () => {
+  it("keeps the painted canvas through a same-size option update", () => {
+    const chart = createChart(container, { width: 640, height: 400 });
+    const width = vi.spyOn(HTMLCanvasElement.prototype, "width", "set");
+    const height = vi.spyOn(HTMLCanvasElement.prototype, "height", "set");
+    chart.applyOptions({ width: 640, height: 400 });
+    expect(width).not.toHaveBeenCalled();
+    expect(height).not.toHaveBeenCalled();
+    chart.applyOptions({ width: 800 });
+    expect(width).toHaveBeenCalledTimes(1);
+    expect(height).not.toHaveBeenCalled();
+    chart.remove();
+  });
   it("uses readable adaptive time ticks and rounded linear price labels", () => {
     expect(adaptiveTimeTickCount(320)).toBeGreaterThan(2);
     expect(adaptiveTimeTickCount(1000)).toBeGreaterThan(adaptiveTimeTickCount(320));
@@ -122,6 +135,43 @@ describe("ARX renderer market-data and viewport contract", () => {
     chart.remove();
   });
 
+  it("separates outside labels without shifting their true price anchors", () => {
+    const rows = arrangeLevelTags([{anchor:98},{anchor:93},{anchor:92}], 100);
+    expect(rows.map(row=>row.anchor)).toEqual([92,93,98]);
+    expect(rows.map(row=>row.y)).toEqual([40,64,88]);
+    const crowded=arrangeLevelTags([{anchor:1},{anchor:2},{anchor:40}], 48);
+    expect(crowded).toHaveLength(2);
+    expect(crowded[0]!.tags.map(t=>t.anchor)).toEqual([1,2]);
+  });
+  it("places an advisory label and value outside the price plot and releases the margin when hidden", () => {
+    const paints: {t:string;x:number;y:number}[]=[];
+    const dots: {x:number;y:number;r:number}[]=[];
+    const target:any={arc:(x:number,y:number,r:number)=>dots.push({x,y,r}),measureText:(t:string)=>({width:t.length*6}),fillText:(t:string,x:number,y:number)=>paints.push({t,x,y})};
+    const ctx=new Proxy(target,{get:(t,k)=>k in t?t[k]:()=>{}});
+    vi.mocked(HTMLCanvasElement.prototype.getContext).mockReturnValue(ctx);
+    const chart=createChart(container,{width:800,height:400});
+    const series=chart.addSeries(CandlestickSeries,{timelineSource:true});
+    series.setData(bars);
+    const full=(chart as any).plotWidth();
+    const price=bars.at(-1)!.close;
+    const time=bars.at(-1)!.time;
+    const tag=series.createPriceLine({price,levelReading:{tag:"S · retested",touchTimes:[time]},color:"#91a5bc"});
+    (chart as any).paint();
+    const right=(chart as any).plotWidth();
+    expect(right).toBeLessThan(full);
+    const dot=dots.find(d=>d.r===2.2)!;
+    expect(dot.x).toBeCloseTo(chart.timeScale().timeToCoordinate(time)!);
+    expect(dot.y).toBeCloseTo(series.priceToCoordinate(price)!);
+    expect(dot.x).toBeLessThan(right);
+    dots.length=0;
+    tag.applyOptions({levelReading:{tag:"S · retested",touchTimes:[time+1]}});
+    (chart as any).paint();
+    expect(dots.some(d=>d.r===2.2)).toBe(false);
+    expect(paints.find(p=>p.t==="Support · retested")!.x).toBeGreaterThan(right);
+    series.removePriceLine(tag); (chart as any).paint();
+    expect((chart as any).plotWidth()).toBe(full);
+    chart.remove();
+  });
   it("draws forecast paths as lines with a shaded range, dims what real bars passed, and keeps labels apart", () => {
     const strokes: Array<{ color: string; alpha: number }> = [], fills: Array<{ color: string; alpha: number }> = [];
     const labels: Array<{ text: string; y: number }> = [];

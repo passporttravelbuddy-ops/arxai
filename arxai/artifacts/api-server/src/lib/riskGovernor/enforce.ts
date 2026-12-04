@@ -22,6 +22,9 @@ import { aiEntryPolicyReason, paperEntryPolicyReason } from "../safety/entryPoli
 import { readPaperEntryPosture } from "../safety/platformSwitches.js";
 import { classifyHeartbeatAgeMs, MT5_CLOSE_HEARTBEAT_ALLOWANCE_MS, heartbeatAllowsRiskReducingClose } from "../brokerHub/freshness.js";
 import { livePositionLedger, livePositionColumns } from "../positions/ledger.js";
+import { loadDemoCloses } from "./demoCloses.js";
+import { demoPendingExpired } from "../mt5/demoPendingOrder.js";
+import { listMyLivePendingOrders, type LivePendingOrderView } from "../live/livePendingOrders.js";
 import { readOpenPositions, RISK_COUNT_BASIS } from "../positions/openPositions.js";
 import { db } from "@workspace/db";
 import {
@@ -35,7 +38,7 @@ import {
   sharedTradeAttributionTable,
 } from "@workspace/db/schema";
 import { and, desc, eq, gte, inArray, isNull, notInArray, sql } from "drizzle-orm";
-import { getConnection, getUserActiveConnection, listUserConnections } from "../brokerHub/connections.js";
+import { getConnection, getUserActiveConnection } from "../brokerHub/connections.js";
 import { logRiskEvent } from "./riskEvents.js";
 import { loadEffectiveLimits } from "./limitSettings.js";
 import {
@@ -132,6 +135,32 @@ const UNSENT_DRAFT_WINDOW_MS = 30 * 60_000;
 function isLiveQueueRow(status: string, createdAt: Date, now: Date): boolean {
   if (status.startsWith("SENT_TO_MT5") || status === "PLACED_DEMO") return true;
   return now.getTime() - createdAt.getTime() <= UNSENT_DRAFT_WINDOW_MS;
+}
+
+/**
+ * LIVE pending orders working at the broker, as pending exposure. A Buy/Sell
+ * Limit, Stop or Stop Limit the broker accepted is recorded LIVE_ACKNOWLEDGED
+ * (older rows LIVE_FILLED) with its order ticket. It is not a position, but it
+ * can fill at any moment, so like DEMO's PLACED_DEMO it counts as pending
+ * exposure past the unsent-draft window. Known limits: the list covers the last
+ * 30 days and 200 rows, and an order whose outcome is LIVE_UNKNOWN is not on it. The
+ * list (live/livePendingOrders.ts) leaves out orders that filled into a
+ * position (counted as positions), expired, or were cancelled. Rows already
+ * counted from the command queue are not counted twice.
+ */
+export function restingLivePendingInFlight(
+  working: ReadonlyArray<Pick<LivePendingOrderView, "commandId" | "symbol" | "side" | "volume" | "placedAt">>,
+  counted: ReadonlySet<string>,
+  now: Date,
+): RiskInFlight[] {
+  const out: RiskInFlight[] = [];
+  for (const o of working) {
+    const ref = `live_command:${o.commandId}`;
+    if (counted.has(ref) || !(o.volume > 0)) continue;
+    const at = o.placedAt ? new Date(o.placedAt) : now;
+    out.push({ ref, symbol: o.symbol, side: o.side, lots: o.volume, at: Number.isFinite(at.getTime()) ? at : now, kind: "pending" });
+  }
+  return out;
 }
 
 export interface RiskFacts {
@@ -292,6 +321,7 @@ async function loadPaperFacts(intent: TradeIntent, opts: EnforceOptions, now: Da
   let allCloses: Awaited<ReturnType<typeof readPaperCloses>> = [];
   // The drawdown rule's two full bases (booked, and the paper risk model).
   let paperEquityBases: PaperEquityBases | null = null;
+  let atiOwnedPaperBook = false;
   if (acct) {
     const book = { account: acct.id };
     const open = await readOpenPaperOrders(book);
@@ -308,6 +338,8 @@ async function loadPaperFacts(intent: TradeIntent, opts: EnforceOptions, now: Da
     realized = await sumPaperRealizedSince(book, startOfTodayUtc(now));
     const dayStart = startOfTodayUtc(now).getTime();
     const closes = allCloses = await readPaperCloses(book);
+    atiOwnedPaperBook = intent.action === "OPEN" && opts.paperAccountId === acct.id && acct.userId === intent.userId && open.every((order) => order.userId === intent.userId) &&
+      recent.every((order) => order.userId === intent.userId) && closes.every((order) => order.userId === intent.userId);
     const today = paperRiskTotals(closes.filter((c) => c.closedAt.getTime() >= dayStart));
     if (today.risk < today.booked - DISCLOSE_DIFFERENCE) todayBooked = today.booked;
     const openValue = await valueOpenPaperPositions(open, {
@@ -430,7 +462,7 @@ async function loadPaperFacts(intent: TradeIntent, opts: EnforceOptions, now: Da
     broker: acct
       ? { status: "CONNECTED", lastSeenAt: now, detail: "internal paper simulator" }
       : { status: "DISCONNECTED", lastSeenAt: null, detail: "no active paper account" },
-    paperEquityBases,
+    ...(atiOwnedPaperBook ? { atiOwnedPaperBook } : {}), paperEquityBases,
     daily: {
       realizedPnl: realized, floatingPnl: risk ? risk.floating : null,
       ...(todayBooked != null && realized != null ? { bookedRealizedPnl: todayBooked } : {}),
@@ -466,7 +498,7 @@ async function loadBrokerFacts(intent: TradeIntent, opts: EnforceOptions, now: D
   const userId = intent.userId;
   const conn = opts.connectionId != null
     ? await getConnection(opts.connectionId)
-    : (await listUserConnections(userId, { order: "heartbeat", limit: 1 }))[0] ?? null;
+    : await getUserActiveConnection(userId);
   const currency = (conn?.accountCurrency ?? "").trim().toUpperCase();
 
   let account: RiskAccount | null = null;
@@ -541,6 +573,8 @@ async function loadBrokerFacts(intent: TradeIntent, opts: EnforceOptions, now: D
       if (!isLiveQueueRow(c.status, c.createdAt, now)) continue;
       inFlight.push({ ref: `live_command:${c.commandId}`, symbol: c.symbol, side: c.side, lots: c.requestedVolume, at: c.createdAt, kind: "pending" });
     }
+    inFlight.push(...restingLivePendingInFlight(
+      await listMyLivePendingOrders(userId, now.getTime()), new Set(inFlight.map((f) => f.ref)), now));
   } else {
     const cmds = await db.select().from(mt5DemoCommandsTable).where(and(
       eq(mt5DemoCommandsTable.userId, userId),
@@ -552,13 +586,22 @@ async function loadBrokerFacts(intent: TradeIntent, opts: EnforceOptions, now: D
       const lots = Number(p["lotSize"]);
       if ((side !== "BUY" && side !== "SELL") || !Number.isFinite(lots)) continue;
       if (!isLiveQueueRow(c.status, c.createdAt, now)) continue;
+      if (c.status === "PLACED_DEMO" && demoPendingExpired(p, now.getTime())) continue;
       inFlight.push({ ref: `demo_command:${c.commandId}`, symbol: String(p["symbol"] ?? ""), side, lots, at: c.createdAt, kind: "pending" });
     }
   }
   inFlight.push(...await loadActionInFlight(userId, intent.venue, now));
 
   // Realized today: LIVE uses the live ledger's closing P/L (the same bucket
-  // the dispatch daily-loss gate reads); DEMO uses the trades journal.
+  // the dispatch daily-loss gate reads); DEMO uses the trades journal plus the
+  // trader's own governed demo closes, which never reach that journal.
+  const demoCloses = intent.venue === "DEMO" ? await loadDemoCloses(userId, currency, new Date(0)) : [];
+  const demoSince = (since: Date) => demoCloses.filter((c) => c.closedAt >= since);
+  // A close with no known result leaves the total unknown, never smaller.
+  const demoPnl = (since: Date): number | null => {
+    const rows = demoSince(since);
+    return rows.some((c) => c.pnl == null) ? null : rows.reduce((s, c) => s + c.pnl!, 0);
+  };
   const [r] = intent.venue === "LIVE"
     ? await livePositionLedger.select(
       { s: sql<number>`coalesce(sum(${livePositionColumns.floatingPl}), 0)::float8` },
@@ -597,10 +640,14 @@ async function loadBrokerFacts(intent: TradeIntent, opts: EnforceOptions, now: D
       ))
       : (await db.select({ closedAt: tradesTable.closedAt, pnl: tradesTable.pnl })
           .from(tradesTable).where(and(eq(tradesTable.userId, userId), sql`${tradesTable.closedAt} is not null`))
-          .orderBy(desc(tradesTable.closedAt)).limit(ACTIVITY_CLOSES));
+          .orderBy(desc(tradesTable.closedAt)).limit(ACTIVITY_CLOSES))
+        .map((c) => ({ closedAt: c.closedAt, pnl: Number(c.pnl ?? 0) }))
+        .concat(demoCloses.filter((c) => !c.partial && c.pnl != null).map((c) => ({ closedAt: c.closedAt, pnl: c.pnl! })))
+        .sort((a, b) => b.closedAt!.getTime() - a.closedAt!.getTime()).slice(0, ACTIVITY_CLOSES);
+    if (demoPnl(weekStart) == null) throw new Error("a demo close this week has no known result");
     const openedToday = sided.filter((p) => p.at >= day).length;
     const summary = summarizeActivity(closes.map((c) => ({ closedAt: c.closedAt!, pnl: Number(c.pnl ?? 0) })),
-      openedToday, now, intent.venue === "LIVE" ? "arx_live_positions" : "trades");
+      openedToday, now, intent.venue === "LIVE" ? "arx_live_positions" : demoCloses.length > 0 ? "trades+live_positions" : "trades");
     const closedSince = async (since: Date): Promise<{ pnl: number; n: number }> => {
       const [row] = intent.venue === "LIVE"
         ? await livePositionLedger.select(
@@ -609,8 +656,8 @@ async function loadBrokerFacts(intent: TradeIntent, opts: EnforceOptions, now: D
         )
         : await db.select({ pnl: sql<number>`coalesce(sum(${tradesTable.pnl}), 0)::float8`, n: sql<number>`count(*)::int` })
             .from(tradesTable).where(and(eq(tradesTable.userId, userId), gte(tradesTable.closedAt, since)));
-      const pnl = Number(row?.pnl ?? 0);
-      const n = Number(row?.n ?? 0);
+      const pnl = Number(row?.pnl ?? 0) + (demoPnl(since) ?? 0);
+      const n = Number(row?.n ?? 0) + demoSince(since).filter((c) => !c.partial).length;
       if (!Number.isFinite(pnl) || !Number.isFinite(n)) throw new Error("closed-trade totals are not numbers");
       return { pnl, n };
     };
@@ -656,6 +703,7 @@ async function loadBrokerFacts(intent: TradeIntent, opts: EnforceOptions, now: D
     };
   }
 
+  const demoToday = demoPnl(startOfTodayUtc(now));
   return {
     account,
     accountSnapshot,
@@ -664,7 +712,7 @@ async function loadBrokerFacts(intent: TradeIntent, opts: EnforceOptions, now: D
     positions,
     inFlight,
     broker: classifyBrokerHeartbeat(conn ? { status: conn.status, lastHeartbeat: conn.lastHeartbeat } : null, now),
-    daily: { realizedPnl: Number(r?.s ?? 0), floatingPnl: posRows.length ? floating : 0 },
+    daily: { realizedPnl: demoToday == null ? null : Number(r?.s ?? 0) + demoToday, floatingPnl: posRows.length ? floating : 0 },
     activity,
     allocation,
   };
@@ -780,6 +828,7 @@ export async function buildRiskContext(intent: TradeIntent, opts: EnforceOptions
   } : halt;
   return {
     now,
+    ...(loaded.atiOwnedPaperBook && Object.keys(f).every((key) => key === "quote") ? { atiOwnedPaperBook: true } : {}),
     limits,
     equityPeak,
     account,
@@ -847,6 +896,12 @@ export async function enforcePreTradeRisk(intent: TradeIntent, opts: EnforceOpti
           : blocked ? decision.primaryReason ?? "Blocked by Risk Governor." : `Pre-trade risk passed (${intent.venue} ${intent.action} ${intent.symbol}).`,
         details: {
           ...(opts.auditContext ?? {}),
+          ...(intent.venue === "PAPER" && intent.action === "OPEN" ? { atiPortfolioBook:
+            ctx?.atiOwnedPaperBook && opts.paperAccountId != null && ctx.account?.source === `paper_account:${opts.paperAccountId}` ? {
+              version: "paper-governor-book-v1", ownerId: intent.userId, accountId: opts.paperAccountId,
+              decisionAt: decision.evaluatedAt, positions: ctx.positions, instruments: ctx.instruments,
+              pendingCount: ctx.inFlight.filter((order) => order.kind === "pending").length,
+            } : null } : {}),
           source: "pre_trade_risk_governor",
           intent,
           override,

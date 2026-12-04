@@ -1,3 +1,4 @@
+import { measureScannerEntryRoom, type ScannerEntryRoom } from "./scannerEntryRoom.js";
 // Market Scanner + Opportunity Scorer + Session Plan + Decision Stream.
 //
 // SAFETY: Read-side market intelligence with advisory audit traces.
@@ -7,15 +8,16 @@
 
 import { analyzeMarketFromCandles, type MarketAnalysis } from "./aiBrain.js";
 import { ScannerPollLoop, ScannerRunCoordinator } from "./scannerRunCoordinator.js";
-import { prepareScannerCandles, classifyScannerQuoteBinding, scannerSourceIdentity, bindScannerSource, type ScannerQuoteBinding } from "./scannerInputIntegrity.js";
-import { getCachedIntelligenceContext } from "./data/chart/chartIntelligence.js";
+import { chartDescribesClosedBar, selectScannerChartContext, prepareScannerCandles, classifyScannerQuoteBinding, scannerSourceIdentity, bindScannerSource, type ScannerQuoteBinding } from "./scannerInputIntegrity.js";
+import { sameChartSeriesWriter, seriesAttributionFrom } from "./data/chart/brokerQuoteBinding.js";
+import { buildChartIntelligenceState, getCachedIntelligenceContext, chartLevelProximity, type ChartIntelligenceState } from "./data/chart/chartIntelligence.js";
 import { type ChartTimeframe, normalizeChartTimeframe } from "./data/chart/timeframes.js";
 import { buildPatternTruthVerdict } from "./data/chart/patternTruthService.js";
 import { buildTrendlineTruthVerdict } from "./data/chart/trendlineTruthService.js";
 import { resolveSymbolFeedVerdict } from "./data/symbolFeedVerdict.js";
 import { classifyCandleFreshness } from "./data/freshness.js";
 import type { Candle } from "./data/types.js";
-import { computeTimingRead } from "../brain/timing/marketTimingBrainService.js";
+import { computeTimingRead, type ScannerTimingObservation } from "../brain/timing/marketTimingBrainService.js";
 import {
   computeScannerAdvisory,
   toUserAdvisory,
@@ -46,6 +48,7 @@ import {
   type CalibrationStamp,
 } from "./calibration/cache.js";
 import { rankByMeasuredTier, type MeasuredRankBasis } from "./ranking/measuredRank.js";
+import { directionEdgeVerdict } from "./edge/directionEdge.js";
 import {
   SCANNER_TIMEFRAMES,
   buildTimeframeCoverage,
@@ -66,6 +69,8 @@ import {
   type ArxMarketCategory,
   type MarketDataSufficiencyVerdict,
   type PatternScannerImpact,
+  type PatternChange,
+  type DetectedPattern,
   type TrendlineScannerImpact,
 } from "@workspace/domain/market";
 
@@ -285,7 +290,33 @@ export interface ScannerHistoricalContext {
   note: string;
 }
 
+const timingObservation: unique symbol = Symbol("scannerTimingObservation");
+
+/**
+ * The per-viewer verdict of the scanner's "spread_acceptable" rule: the
+ * round-trip spread as a share of the card's own stop distance. The rule
+ * is judged only on the viewer's OWN live MT5 quote (their bridge, their user
+ * id, a producer-observed tick); a shared feed's spread may keep it failed but
+ * never passes it. UNCHECKED says why no verdict was possible.
+ */
+export interface ScannerSpreadCheck {
+  status: "PASSED" | "FAILED" | "UNCHECKED";
+  venue: "YOUR_MT5" | "DATA_FEED" | null;
+  spread: number | null;
+  mid: number | null;
+  /** Round-trip spread as a share of the card's stop distance (cost in R). */
+  costR: number | null;
+  /** |entry - stopLoss| the spread was judged against, in price units. */
+  stopDistance: number | null;
+  /** Largest cost in R that passes (0.10). */
+  limit: number;
+  observedAt: string | null;
+  /** Plain-English verdict, ready to show. */
+  reason: string;
+}
+
 export interface ScannerOpportunity {
+  [timingObservation]?: ScannerTimingObservation;
   symbol: string; timeframe: string;
   bias: MarketAnalysis["marketBias"];
   recommendedAction: MarketAnalysis["recommendedAction"];
@@ -318,6 +349,19 @@ export interface ScannerOpportunity {
   rulesFailed: string[];
   /** Rules that could not be checked (e.g. spread_acceptable with no observed spread). */
   rulesUnchecked?: string[];
+  /** Observed two-sided quote from the same bound feed as the analysis candles. */
+  bidAsk?: { bid: number; ask: number };
+  /**
+   * The scan's bound feed spread (price units) and its mid, when one was
+   * observed. Shared across viewers, so never the rule's venue: the per-viewer
+   * review may only use it to keep a rule failed, never to pass it, and never
+   * when it came from an MT5 bridge (another user's quote).
+   */
+  feedSpread?: { spread: number; mid: number; provider: string | null };
+  /** Per-viewer verdict of "spread_acceptable" (scannerSpreadVenue.ts). */
+  spreadCheck?: ScannerSpreadCheck;
+  entryRoom?: ScannerEntryRoom;
+  driftTrigger?: ReturnType<typeof driftPullbackTrigger>;
   statusBadge: StatusBadge;
   opportunity: OpportunityScore;
   entry: number; stopLoss: number; takeProfit: number;
@@ -384,6 +428,9 @@ export interface ScannerOpportunity {
    * closed. Never an execution gate.
    */
   patternImpact?: PatternScannerImpact;
+  patternConfirmationLevel?: number;
+  momentumConfirmation?: { lastClose: number; rangeAbove: number };
+  patternTrigger?: { name: string; confirmed: boolean; bias: "bullish" | "bearish" | "neutral"; invalidation: number | null; retest?: DetectedPattern["retest"] };
   /**
    * TRENDLINE TRUTH (Task #649) — display-only CHILD input. The folded
    * downgrade/within-cap hints from `resolveTrendlineTruth`. When present,
@@ -394,6 +441,9 @@ export interface ScannerOpportunity {
    * detected or the detector failed closed. Never an execution gate.
    */
   trendlineImpact?: TrendlineScannerImpact;
+  trendlineConfirmationLevel?: number;
+  trendlineTransition?: Pick<PatternChange, "reason" | "to">;
+  trendlineTrigger?: { name: string; confirmed: boolean; bias: "bullish" | "bearish" | "neutral"; side: "bullish" | "bearish" | "neutral"; reclaimed: boolean };
   /**
    * ONE MARKET-STATE AUTHORITY (R7 step 3) — the hysteresis state machine's
    * regime read for this symbol/timeframe, computed ONLY from real routed
@@ -615,7 +665,7 @@ function lowOpportunityScoreReason(opp: ScannerOpportunity): string {
   const scanned = opp.opportunity?.scoreBeforeTiming ?? shown;
   const spreadUnchecked = (opp.rulesUnchecked ?? []).includes("spread_acceptable");
   const rules = spreadUnchecked
-    ? "No checked risk rule failed; the spread was not observed, so the spread rule was not checked."
+    ? `No checked risk rule failed; the spread rule was not checked (${opp.spreadCheck?.reason ?? "the spread was not observed"}).`
     : "No risk rule failed.";
   if (typeof scanned !== "number" || !Number.isFinite(scanned)) {
     return `No clean trade right now — the opportunity score at scan time was below the scanner's minimum of 60. ${rules}`;
@@ -627,6 +677,22 @@ function lowOpportunityScoreReason(opp: ScannerOpportunity): string {
   return `No clean trade right now — the opportunity score ${scanned} is below the scanner's minimum of 60. ${rules}`;
 }
 
+/**
+ * Why this directional read is not backed by a measured, profitable outcome
+ * record, or null when it is. "Works" is the calibration outcome: target
+ * touched before stop (lib/domain calibration/outcomeLabels). With reward-to-
+ * risk `rr` and the spread costing `c` of the risk, a call breaks even at a win
+ * rate of (1 + c) / (rr + 1).
+ */
+export function edgeEvidenceShortfall(opp: ScannerOpportunity): string | null {
+  const v = directionEdgeVerdict({
+    side: opp.recommendedAction, symbol: opp.symbol, timeframe: opp.timeframe,
+    calibration: opp.calibration, entry: opp.entry, stopLoss: opp.stopLoss, takeProfit: opp.takeProfit,
+    costR: opp.spreadCheck?.costR, engine: "Scanner",
+  });
+  return v.actionable || v.status === "no_call" ? null : v.reason;
+}
+
 export function computeFinalRead(
   opp: ScannerOpportunity,
 ): ScannerFinalRead {
@@ -634,6 +700,35 @@ export function computeFinalRead(
   const hist = opp.historicalContext ?? null;
   const news = opp.newsContext ?? null;
   const reasons: string[] = [];
+  const confirmations: string[] = [];
+  let rejectionReason: string | undefined;
+  function rejectSetup(reason: string): "NO_TRADE" {
+    rejectionReason ??= reason;
+    reasons.push(reason);
+    return "NO_TRADE";
+  }
+  const noDirectionalSetup = opp.feedProvider === "deriv_public" && opp.dataSource === "LIVE_FEED" &&
+    opp.tradeable && opp.bidAsk && opp.recommendedAction !== "BUY" && opp.recommendedAction !== "SELL";
+  function noteChartContext(source: string) {
+    const reason = noDirectionalSetup
+      ? `Scanner has no BUY or SELL setup to confirm from this ${opp.timeframe} close.`
+      : `${source} is context only — the feed is not live-confirmed.`;
+    if (!reasons.includes(reason)) reasons.push(reason);
+  }
+  const priceText = (level?: number) => level != null && Number.isFinite(level) && level > 0
+    ? level.toLocaleString("en-US", { maximumSignificantDigits: 9 }) : "";
+  const atLevel = (level?: number) => priceText(level) ? ` at ${priceText(level)}` : "";
+  const momentumTrigger = (name: string, bias: "bullish" | "bearish" | "neutral") => {
+    if (bias === "neutral") return `${name} has no directional bias. Look for a new directional setup at the next ${opp.timeframe} close.`;
+    const rule = opp.momentumConfirmation;
+    if (rule && Number.isFinite(rule.lastClose) && rule.lastClose > 0 && Number.isFinite(rule.rangeAbove) && rule.rangeAbove >= 0) {
+      const side = bias === "bullish" ? "above" : "below";
+      const range = rule.rangeAbove.toLocaleString("en-US", { maximumSignificantDigits: 6 });
+      return `Watch the next ${opp.timeframe} candle for a close ${side} ${priceText(rule.lastClose)} and a high–low range greater than ${range} points (rounded).`;
+    }
+    const side = bias === "bullish" ? "higher" : "lower";
+    return `Watch for a ${opp.timeframe} candle that closes ${side} than the previous close with a range above 1.5× the 20-bar average.`;
+  };
   // No win rate exists for same-time bars (see historical-comparison).
   const histScore: number | null = null;
   const newsLevel = news?.riskLevel ?? "none";
@@ -653,13 +748,25 @@ export function computeFinalRead(
   // Start with WAIT for any non-actionable technical signal.
   let label: FinalReadLabel = "TRADE_WATCH";
 
+  let avoidReason: string | undefined;
+  let historyRecheck: string | undefined;
+  function avoidSetup(current: FinalReadLabel, reason: string): FinalReadLabel {
+    reasons.push(reason);
+    if (current === "NO_TRADE") return current;
+    avoidReason ??= reason;
+    return "AVOID_FOR_NOW";
+  }
+
   // 1. Critical news / event-risk window → AVOID or NO_TRADE.
   if (newsLevel === "critical") {
-    label = "NO_TRADE";
-    reasons.push("Major event nearby. Volatility may spike.");
+    label = rejectSetup("Major event nearby. Volatility may spike.");
   } else if (newsLevel === "high") {
-    label = news?.timing === "now" ? "AVOID_FOR_NOW" : "WAIT_FOR_CONFIRMATION";
-    reasons.push("News risk is high. Waiting may be safer.");
+    if (news?.timing === "now") {
+      label = avoidSetup(label, "The high-risk news window is active. Recheck after it clears.");
+    } else {
+      label = "WAIT_FOR_CONFIRMATION";
+      reasons.push("News risk is high. Waiting may be safer.");
+    }
   } else if (newsLevel === "medium") {
     label = "WAIT_FOR_CONFIRMATION";
     reasons.push("News risk is elevated. Confirm before acting.");
@@ -668,24 +775,37 @@ export function computeFinalRead(
   // 2. Conflict between technical and news/history → downgrade.
   if (conflict) {
     if (label === "TRADE_WATCH") label = "WAIT_FOR_CONFIRMATION";
-    if (label === "WAIT_FOR_CONFIRMATION" && newsLevel !== "none") label = "AVOID_FOR_NOW";
-    reasons.push("Technicals and news/history are conflicting.");
+    if (label === "WAIT_FOR_CONFIRMATION" && newsLevel !== "none") label = avoidSetup(label, "A directional conflict coincides with elevated news risk. Recheck when the news window clears.");
+    if (hist?.alignsWithScanner === false) {
+      const sample = Number.isInteger(hist.sampleSize) && hist.sampleSize > 0
+        ? ` from ${hist.sampleSize} historical candle ${hist.sampleSize === 1 ? "pair" : "pairs"}` : "";
+      const bias = hist.bias === "BULLISH" || hist.bias === "BEARISH" ? hist.bias.toLowerCase() : "opposing";
+      const reason = `The ${bias} same-time reading${sample} conflicts with this ${opp.recommendedAction} setup.`;
+      reasons.push(reason);
+      historyRecheck = `${reason} Recheck at the next ${opp.timeframe} close for that conflict to clear.`;
+    }
+    if (news?.alignsWithScanner === false) {
+      reasons.push(`The news reading conflicts with this ${opp.recommendedAction} setup.`);
+      confirmations.push(`Recheck when the news reading no longer opposes the ${opp.recommendedAction} setup.`);
+    }
   }
 
   // 3. Weak technical signal → no trade regardless of news.
   if (opp.statusBadge === "REJECTED_BY_RISK" || opp.statusBadge === "CHOPPY_MARKET") {
-    label = "NO_TRADE";
-    reasons.push("No clean trade right now — setup rejected by risk rules.");
+    label = rejectSetup(opp.reasonToAvoid || "No clean trade right now — setup rejected by risk rules.");
+  } else if (opp.statusBadge === "SPREAD_TOO_HIGH") {
+    label = rejectSetup(opp.reasonToAvoid || "The spread on your MT5 quote is too wide for this price.");
   } else if (opp.statusBadge === "LOW_OPPORTUNITY_SCORE") {
     // Same non-actionable outcome as before (never raised), with the true cause.
-    label = "NO_TRADE";
-    reasons.push(lowOpportunityScoreReason(opp));
+    label = rejectSetup(lowOpportunityScoreReason(opp));
   } else if (opp.statusBadge === "LOW_CONFIDENCE" && label === "TRADE_WATCH") {
     label = "WAIT_FOR_CONFIRMATION";
     reasons.push("Technical confidence is low.");
+    confirmations.push("Recheck after the next candle closes. Technical confidence must reach 50/100.");
   } else if (opp.statusBadge === "WAIT_FOR_CONFIRMATION" && label === "TRADE_WATCH") {
     label = "WAIT_FOR_CONFIRMATION";
     reasons.push("Technical setup wants confirmation.");
+    confirmations.push(opp.reasonToAvoid || "Wait for the next closed candle to satisfy the outstanding technical rules.");
   }
 
   // 4. Honest uncertainty when feeds are missing.
@@ -796,6 +916,7 @@ export function computeFinalRead(
   if (opp.regime && opp.regime.regime === "UNKNOWN") {
     confidence = "LOW";
     if (label === "TRADE_WATCH") label = "WAIT_FOR_CONFIRMATION";
+    confirmations.unshift(opp.regime.reasons?.[0] || `Recheck after the next ${opp.timeframe} candle closes for a market regime reading.`);
     reasons.push("Market regime is UNKNOWN — new opportunities are withheld until the state machine can classify this market from real candles.");
   }
 
@@ -819,28 +940,66 @@ export function computeFinalRead(
   //    ran). A `supportive` confirmed pattern adds NO label change (the feed/
   //    sufficiency/chart caps remain the sole authority for actionability); it
   //    only contributes its edge nudge to the opportunity score upstream.
+  const side = opp.recommendedAction, buy = side === "BUY";
+  const driftSetup = (buy || side === "SELL") && opp.setupType === (buy ? "Upward drift" : "Downward drift");
+  const bias = buy ? "bullish" : "bearish";
+  const aligned = opp.regime?.regime === (buy ? "TREND_UP" : "TREND_DOWN");
+  const timing = opp.timingContext;
+  const trigger = opp.driftTrigger?.side === side ? opp.driftTrigger : undefined;
+  const matchingPattern = opp.patternTrigger?.confirmed && opp.patternTrigger.bias === bias;
+  const retest = trigger?.retestLevel;
+  const entryConfirmed = driftSetup && aligned && retest !== undefined;
+  const regimeCondition = `${retest !== undefined ? `The retest at ${priceText(retest)} held. ` : ""}Skip this drift entry while the ${opp.timeframe} regime is ${opp.regime?.regime ?? "unavailable"}. Recheck when it confirms a ${buy ? "rising" : "falling"} trend.`;
   const pat = opp.patternImpact;
-  if (pat && pat.labelHint !== "none") {
+  const patternIsSecondary = entryConfirmed && !pat?.contextOnly &&
+    (pat?.labelHint === "forming_setup" || (pat?.labelHint === "needs_confirmation" && matchingPattern));
+  if (patternIsSecondary) {
+    reasons.push(matchingPattern ? "The chart pattern and the closed pullback entry agree." : "A separate chart pattern is still forming.");
+  } else if (pat && pat.labelHint !== "none") {
     if (pat.labelHint === "failed_setup") {
-      if (label === "TRADE_WATCH" || label === "WAIT_FOR_CONFIRMATION") {
-        label = "AVOID_FOR_NOW";
-      }
+      const failed = opp.patternTrigger;
+      const boundary = priceText(failed?.invalidation ?? undefined);
+      const reason = failed
+        ? `${failed.name} failed.${boundary ? ` Invalidation level ${boundary}.` : ""} Recheck after a new ${opp.timeframe} setup forms.`
+        : "A recent chart pattern failed or was invalidated.";
+      label = avoidSetup(label, reason);
       confidence = "LOW";
-      reasons.push("A recent chart pattern failed or was invalidated.");
     } else if (pat.labelHint === "too_late_chase") {
-      if (label === "TRADE_WATCH") label = "WAIT_FOR_CONFIRMATION";
+      label = avoidSetup(label, "The chart pattern looks late/exhausted — avoid chasing it.");
       if (confidence === "HIGH") confidence = "MEDIUM";
-      reasons.push("The chart pattern looks late/exhausted — avoid chasing it.");
     } else if (pat.contextOnly) {
       if (label === "TRADE_WATCH") label = "WAIT_FOR_CONFIRMATION";
       if (confidence === "HIGH") confidence = "MEDIUM";
-      reasons.push("Chart pattern is context only — the feed is not live-confirmed.");
+      noteChartContext("Chart pattern");
     } else if (pat.labelHint === "mixed_conditional") {
       if (label === "TRADE_WATCH") label = "WAIT_FOR_CONFIRMATION";
-      reasons.push("Chart pattern conflicts with the higher-timeframe read — treat as conditional.");
+      reasons.push("Chart pattern conflicts with the measured trend on this timeframe — treat as conditional.");
+      confirmations.push(opp.patternTrigger
+        ? `${opp.patternTrigger.name} points ${opp.patternTrigger.bias} against the ${opp.timeframe} trend. Recheck their directions after the next ${opp.timeframe} close.`
+        : "Wait for the chart pattern and measured trend on this timeframe to agree.");
     } else if (pat.labelHint === "forming_setup" || pat.labelHint === "needs_confirmation") {
       if (label === "TRADE_WATCH") label = "WAIT_FOR_CONFIRMATION";
-      reasons.push("Chart pattern is forming, not confirmed — wait for the trigger.");
+      const setup = opp.patternTrigger;
+      const level = priceText(opp.patternConfirmationLevel);
+      reasons.push(setup?.confirmed ? `${setup.name} is confirmed. Directional momentum is pending.` : "Chart pattern is forming, not confirmed — wait for the trigger.");
+      if (setup?.confirmed) {
+        confirmations.push(momentumTrigger(setup.name, setup.bias));
+      } else if (level && setup && setup.bias !== "neutral") {
+        const side = setup.bias === "bullish" ? "above" : "below";
+        const invalid = atLevel(setup.invalidation ?? undefined);
+        const touch = priceText(setup.retest?.touchThreshold);
+        const invalidation = invalid ? ` Invalidation${invalid}.` : "";
+        if (setup.retest?.touched) {
+          confirmations.push(`${level} was retested. Watch for a ${opp.timeframe} close back ${side} ${level}.${invalidation}`);
+        } else if (setup.retest && touch) {
+          const test = setup.bias === "bullish" ? `a low at or below ${touch}` : `a high at or above ${touch}`;
+          confirmations.push(`Price already broke ${level}. Watch for ${test} on the retest, then a ${opp.timeframe} close ${side} ${level}.${invalidation}`);
+        } else {
+          confirmations.push(`Watch ${setup.name} for a ${opp.timeframe} close ${side} ${level}.${invalidation}`);
+        }
+      } else {
+        confirmations.push(`Wait for a closed ${opp.timeframe} candle to confirm ${setup?.name ?? "the chart pattern"}${atLevel(opp.patternConfirmationLevel)}.`);
+      }
     } else if (pat.labelHint === "limited_room") {
       if (confidence === "HIGH") confidence = "MEDIUM";
       reasons.push("Chart pattern has limited room to the next level.");
@@ -855,28 +1014,39 @@ export function computeFinalRead(
   //    change (the feed/sufficiency/chart/pattern caps remain the sole authority
   //    for actionability); it only contributes its edge nudge upstream.
   const tl = opp.trendlineImpact;
-  if (tl && tl.labelHint !== "none" && tl.labelHint !== "supportive") {
+  if (entryConfirmed && tl?.labelHint === "forming_line" && !tl.contextOnly && !opp.trendlineTrigger?.reclaimed) {
+    reasons.push("A separate trendline still has only two touches.");
+  } else if (tl && tl.labelHint !== "none" && tl.labelHint !== "supportive") {
     if (tl.labelHint === "trap_risk") {
-      if (label === "TRADE_WATCH" || label === "WAIT_FOR_CONFIRMATION") {
-        label = "AVOID_FOR_NOW";
-      }
+      label = avoidSetup(label, "A recent trendline break looks like a trap/false break.");
       confidence = "LOW";
-      reasons.push("A recent trendline break looks like a trap/false break.");
     } else if (tl.labelHint === "too_late_chase") {
-      if (label === "TRADE_WATCH") label = "WAIT_FOR_CONFIRMATION";
+      label = avoidSetup(label, "The trendline move looks late/over-extended — avoid chasing it.");
       if (confidence === "HIGH") confidence = "MEDIUM";
-      reasons.push("The trendline move looks late/over-extended — avoid chasing it.");
     } else if (tl.contextOnly || tl.labelHint === "context_only") {
       if (label === "TRADE_WATCH") label = "WAIT_FOR_CONFIRMATION";
       if (confidence === "HIGH") confidence = "MEDIUM";
-      reasons.push("Trendline is context only — the feed is not live-confirmed.");
+      noteChartContext("Trendline");
     } else if (tl.labelHint === "trend_changed") {
       if (label === "TRADE_WATCH") label = "WAIT_FOR_CONFIRMATION";
       if (confidence === "HIGH") confidence = "MEDIUM";
-      reasons.push("A trend shift / structure change just printed — wait for it to settle.");
+      const change = opp.trendlineTransition;
+      reasons.push(change?.reason || "The chart shows a structure change.");
+      const pivot = priceText(opp.trendlineConfirmationLevel);
+      if (change?.reason && pivot) {
+        const side = change.to === "uptrend" ? "above" : change.to === "downtrend" ? "below" : null;
+        const check = side ? `Check whether the next ${opp.timeframe} candle closes ${side} the trendline`
+          : `Check which side of the trendline the next ${opp.timeframe} candle closes on`;
+        confirmations.push(`${change.reason} ${check}. Current trendline level ${pivot}.`);
+      } else {
+        confirmations.push(`${change?.reason || "The chart shows a structure change."} Recheck the swing highs and lows after the next ${opp.timeframe} close.`);
+      }
     } else if (tl.labelHint === "mixed_conditional") {
       if (label === "TRADE_WATCH") label = "WAIT_FOR_CONFIRMATION";
-      reasons.push("Trendline conflicts with the higher-timeframe read — treat as conditional.");
+      reasons.push("Trendline conflicts with the measured trend on this timeframe — treat as conditional.");
+      confirmations.push(opp.trendlineTrigger
+        ? `${opp.trendlineTrigger.name} points ${opp.trendlineTrigger.bias} against the ${opp.timeframe} trend. Recheck their directions after the next ${opp.timeframe} close.`
+        : "Wait for the trendline and measured trend on this timeframe to agree.");
     } else if (
       tl.labelHint === "forming_line" ||
       tl.labelHint === "needs_confirmation" ||
@@ -884,22 +1054,141 @@ export function computeFinalRead(
       tl.labelHint === "retest_watch"
     ) {
       if (label === "TRADE_WATCH") label = "WAIT_FOR_CONFIRMATION";
-      reasons.push("Trendline break/retest is not confirmed yet — wait for the close-beyond.");
+      const line = atLevel(opp.trendlineConfirmationLevel);
+      const observed = opp.trendlineTrigger;
+      const observedSide = observed?.side === "bullish" ? "above" : observed?.side === "bearish" ? "below" : null;
+      const hold = observedSide && line ? `hold ${observedSide} ${priceText(opp.trendlineConfirmationLevel)}` : "hold";
+      const trigger = observed?.confirmed && tl.labelHint === "needs_confirmation"
+        ? momentumTrigger(observed.name, observed.bias)
+        : observed?.reclaimed
+        ? `${observed.name} was reclaimed${line}. The previous breakout failed.`
+        : tl.labelHint === "forming_line"
+        ? `Watch for a third touch of the trendline${line}. Recheck at the ${opp.timeframe} close.`
+        : tl.labelHint === "retest_watch" || tl.labelHint === "needs_confirmation"
+          ? `Wait for price to retest the trendline${observedSide ? "" : line} and ${hold} on a closed ${opp.timeframe} candle.`
+          : `Wait for a ${opp.timeframe} candle to close beyond the trendline${line}.`;
+      if (observed?.reclaimed && label === "WAIT_FOR_CONFIRMATION") label = avoidSetup(label, trigger);
+      else reasons.push(observed?.confirmed && tl.labelHint === "needs_confirmation"
+        ? `${observed.name} is confirmed. ${trigger}` : trigger);
+      confirmations.push(trigger);
     } else if (tl.labelHint === "limited_room") {
       if (confidence === "HIGH") confidence = "MEDIUM";
       reasons.push("Trendline target has limited room to the next level.");
     }
   }
 
+  const structure = (pat?.labelHint === "supportive" && matchingPattern)
+    || (tl?.labelHint === "supportive" && opp.trendlineTrigger?.bias === bias);
+  if (label === "TRADE_WATCH" && driftSetup) {
+    const timed = timing?.timeframe === opp.timeframe && timing.entryPermission === "GO" && timing.pressureBias === side;
+    if (timing?.timeframe === opp.timeframe && ["NO_TRADE", "STAND_DOWN", "WAIT_NEWS"].includes(timing.entryPermission)) {
+      if (timing.entryPermission === "WAIT_NEWS") {
+        label = "WAIT_FOR_CONFIRMATION";
+        reasons.push(timing.actionReason);
+      } else {
+        label = avoidSetup(label, timing.actionReason);
+      }
+      confirmations.push(timing.actionReason);
+    } else if (entryConfirmed && opp.bidAsk && (buy
+      ? opp.bidAsk.bid <= (retest ?? trigger?.level ?? -Infinity)
+      : opp.bidAsk.ask >= (retest ?? trigger?.level ?? Infinity))) {
+      label = "WAIT_FOR_CONFIRMATION";
+      const level = priceText(retest ?? trigger?.level ?? undefined);
+      const instruction = `The last close reclaimed ${level}, but the current ${buy ? "bid" : "ask"} no longer holds it. Recheck when the ${buy ? "bid moves above" : "ask moves below"} ${level}.`;
+      reasons.push(instruction);
+      confirmations.push(instruction);
+    } else if (structure || entryConfirmed || (aligned && timed)) {
+      reasons.push(structure ? "Chart structure confirms the entry direction." : timed ? "Entry timing and pressure agree with the trend."
+        : retest !== undefined ? `A closed ${opp.timeframe} candle retested ${priceText(retest)} and held on the ${buy ? "buy" : "sell"} side.`
+        : `The ${opp.timeframe} pullback closed back through ${priceText(trigger?.level ?? undefined)} with the trend.`);
+    } else {
+      label = "WAIT_FOR_CONFIRMATION";
+      const level = priceText(trigger?.level ?? undefined);
+      const instruction = !aligned ? regimeCondition
+        : level ? `Watch for a ${opp.timeframe} close ${buy ? "above" : "below"} the pullback ${buy ? "high" : "low"} at ${level}.`
+        : `Watch for a ${buy ? "down" : "up"} ${opp.timeframe} candle, then a close ${buy ? "above its high" : "below its low"}.`;
+      reasons.push(instruction);
+      confirmations.push(instruction);
+    }
+  }
+
+  if (driftSetup && !entryConfirmed && (label === "TRADE_WATCH" || label === "WAIT_FOR_CONFIRMATION")) {
+    label = "WAIT_FOR_CONFIRMATION";
+    const level = trigger?.confirmed ? trigger.level : trigger?.pendingRetestLevel ?? trigger?.previousBreakLevel;
+    if (retest !== undefined) {
+      if (!confirmations.includes(regimeCondition)) {
+        confirmations.unshift(regimeCondition);
+        reasons.push(regimeCondition);
+      }
+    } else if (trigger?.closedRetest) {
+      const ended = trigger.closedRetest;
+      const levelText = priceText(ended.level);
+      label = rejectSetup(ended.failed
+        ? `The retest of ${levelText} failed. Look for a new ${opp.timeframe} pullback.`
+        : `Three ${opp.timeframe} candles closed without a retest of ${levelText}. Look for a new pullback.`);
+    } else if (level != null) {
+      const barsLeft = trigger?.retestBarsLeft;
+      const deadline = barsLeft === 1 ? `On the next ${opp.timeframe} candle`
+        : barsLeft ? `Within the next ${barsLeft} ${opp.timeframe} candles`
+        : `Within three ${opp.timeframe} candles of the break`;
+      const instruction = trigger?.confirmed || trigger?.pendingRetestLevel != null
+        ? `${deadline}, watch for price to touch ${priceText(level)} and close ${buy ? "above" : "below"} it.`
+        : `The candle after the break did not hold a retest of ${priceText(level)}. Skip this entry and look for a new pullback.`;
+      confirmations.unshift(instruction);
+      reasons.push(instruction);
+    }
+  }
+
+  const room = opp.entryRoom;
+  if (label === "TRADE_WATCH" && room && room.rewardToRisk < 1) {
+    label = "WAIT_FOR_CONFIRMATION";
+    const limit = room.defendedLevel === null ? "the target" : buy ? "defended resistance" : "defended support";
+    const instruction = room.rewardToRisk <= 0
+      ? `The live quote has reached a plan boundary. Recheck after a new ${opp.timeframe} setup forms.`
+      : `Only ${room.rewardToRisk.toFixed(2)}R to ${limit} at ${priceText(room.target)}. Recheck on a pullback to an ${buy ? "ask at or below" : "entry bid at or above"} ${priceText(room.oneRiskEntry)} while the stop at ${priceText(opp.stopLoss)} holds.`;
+    reasons.push(instruction);
+    confirmations.unshift(instruction);
+  }
+
+  // 9. EDGE-EVIDENCE CAP. Every cap above asks whether the read is TRUE (live
+  //    data, verified chart, clear news...). None asks whether setups like this
+  //    one have ever WON. A directional read stays actionable only when the
+  //    scanner's own graded outcome record shows (a) a measured probability,
+  //    (b) a score that beat the base rate out of sample (`edgeDetected`), and
+  //    (c) a win rate above what this row's reward-to-risk needs to break even
+  //    after the spread. Downgrade-only, last, and display-only: it never raises
+  //    a read and never touches an execution gate.
+  const edgeGate = label === "TRADE_WATCH" ? edgeEvidenceShortfall(opp) : null;
+  if (edgeGate) {
+    label = "WAIT_FOR_CONFIRMATION";
+    if (confidence === "HIGH") confidence = "MEDIUM";
+    reasons.push(edgeGate);
+    confirmations.unshift(edgeGate);
+  }
+
   if (reasons.length === 0) {
     reasons.push("Technicals clean and no major news catalyst.");
   }
 
+  if (label === "WAIT_FOR_CONFIRMATION") {
+    if (historyRecheck) confirmations.push(historyRecheck);
+    if (!liveData || opp.sufficiency?.mayShowConfidence === false) {
+      confirmations.unshift(opp.disabledReason || opp.sufficiency?.humanReason || "Wait for a current quote and closed candles on the same feed.");
+    } else if (noDirectionalSetup) {
+      if (!confirmations.length) confirmations.push(`Recheck for a directional setup after the next ${opp.timeframe} close.`);
+    } else if (opp.chartConfirmed !== true) {
+      confirmations.unshift(`Wait for a verified chart read on ${opp.symbol} ${opp.timeframe}.`);
+    }
+    if (newsUnchecked) confirmations.unshift(NEWS_RISK_UNCHECKED_REASON);
+    if (newsLevel === "high" || newsLevel === "medium") confirmations.unshift("Wait for the elevated news-risk window to clear.");
+  }
   const headline =
-    label === "NO_TRADE" ? "No trade right now." :
-    label === "AVOID_FOR_NOW" ? "Avoid for now." :
-    label === "WAIT_FOR_CONFIRMATION" ? "Wait for confirmation." :
-    "Watchlist candidate.";
+    label === "NO_TRADE" ? `Skip this setup. ${rejectionReason}` :
+    label === "AVOID_FOR_NOW" ? `Skip this setup. ${avoidReason}` :
+    label === "WAIT_FOR_CONFIRMATION" ? (confirmations.length ? [...new Set(confirmations)].slice(0, 2).join(" ") : reasons[0] ?? "Waiting for the next verified market read.") :
+    opp.selectable && opp.tradeable && (opp.recommendedAction === "BUY" || opp.recommendedAction === "SELL") && opp.entry > 0 && opp.stopLoss > 0 && opp.takeProfit > 0
+      ? `Review the ${opp.recommendedAction} setup on ${opp.symbol} ${opp.timeframe}. Reference entry${atLevel(opp.entry)}, stop${atLevel(opp.stopLoss)}, target${atLevel(opp.takeProfit)}.${room ? ` Available room ${room.rewardToRisk.toFixed(2)}R${room.defendedLevel === null ? "" : ` to defended ${buy ? "resistance" : "support"} at ${priceText(room.defendedLevel)}`}.` : ""}`
+      : "Watchlist candidate.";
 
   // Simulator-derived reads are analysis-only: the truth cap above already
   // floored them to non-actionable/LOW; this marks them explicitly so every
@@ -922,7 +1211,7 @@ export function computeFinalRead(
 
 export function decorateOpportunitiesWithFinalRead(
   opps: ScannerOpportunity[],
-): ScannerOpportunity[] {
+): (ScannerOpportunity & { finalRead: ScannerFinalRead })[] {
   return opps.map((o) => ({ ...o, finalRead: computeFinalRead(o) }));
 }
 
@@ -1147,27 +1436,24 @@ export async function decorateOpportunitiesWithTimingContext(
   opps: ScannerOpportunity[],
 ): Promise<ScannerOpportunity[]> {
   if (opps.length === 0) return opps;
-  // One read per (symbol, timeframe) on the ROW'S OWN timeframe: an H4 or M1
+  // Share a timing read only across rows from the same observation. An H4 or M1
   // row must never show (or be scored by) an M15 grade / permission. A
   // timeframe the timing brain does not read gets no timing context (honest
   // absence) rather than a read from another timeframe.
-  const keyOf = (o: ScannerOpportunity) => `${o.symbol}|${o.timeframe}`;
-  const uniqueKeys = Array.from(new Set(
-    opps.filter((o) => TIMING_READ_TIMEFRAMES.has(o.timeframe)).map(keyOf),
-  ));
-  const ctxByKey = new Map<string, ScannerTimingContext>();
+  const keyOf = (o: ScannerOpportunity) => o[timingObservation] ?? `${o.symbol}|${o.timeframe}`;
+  const rows = new Map(opps.filter(o => TIMING_READ_TIMEFRAMES.has(o.timeframe)).map(o => [keyOf(o), o]));
+  const ctxByKey = new Map<ScannerTimingObservation | string, ScannerTimingContext>();
 
-  await mapWithConcurrency(uniqueKeys, ENRICHMENT_CONCURRENCY, async (key) => {
-      const sep = key.lastIndexOf("|");
-      const sym = key.slice(0, sep);
-      const timeframe = key.slice(sep + 1);
+  await mapWithConcurrency([...rows], ENRICHMENT_CONCURRENCY, async ([key, row]) => {
+      const { symbol: sym, timeframe } = row;
+      const observation = row[timingObservation];
       try {
-        const read = await runWithScannerBudget(() => computeTimingRead({ symbol: sym, timeframe, persistSnapshot: false }));
+        const read = await runWithScannerBudget(() => computeTimingRead({ symbol: sym, timeframe, persistSnapshot: false }, { scannerObservation: observation }));
         // Heat boost: GO=+10, WAIT_FOR_ENTRY=+4, WAIT_NEWS/NO_TRADE=−6, STAND_DOWN=−10
         const permBoost: Record<string, number> = {
           GO: 10, WAIT_FOR_ENTRY: 4, WAIT_NEWS: -6, NO_TRADE: -6, STAND_DOWN: -10,
         };
-        const heatBoost = Math.max(-10, Math.min(10, permBoost[read.entryPermission] ?? 0));
+        const heatBoost = observation && !read.marketEvidence ? 0 : permBoost[read.entryPermission] ?? 0;
         ctxByKey.set(key, {
           heatScore: read.heatScore,
           tradeabilityScore: read.tradeabilityScore,
@@ -1390,6 +1676,62 @@ export async function decorateOpportunitiesWithHistory(
   });
 }
 
+/** A closed countertrend candle defines the pullback. Its extreme is the
+ * trigger until a newer countertrend candle forms or the close breaks it.
+ * The first close through the level starts a three-bar retest window. A close back through the level invalidates it. */
+export function driftPullbackTrigger(
+  bars: readonly { open: number; high: number; low: number; close: number }[],
+  side: ScannerOpportunity["recommendedAction"],
+) {
+  if (side !== "BUY" && side !== "SELL") return undefined;
+  const buy = side === "BUY";
+  let level: number | null = null;
+  let reclaimed: number | null = null;
+  let followThroughLevel: number | undefined;
+  let retestLevel: number | undefined;
+  let previousBreakLevel: number | undefined;
+  let closedRetest: { level: number; failed: boolean } | undefined;
+  let pendingRetest: { level: number; expires: number } | undefined;
+  let barIndex = 0;
+  let previous: (typeof bars)[number] | undefined;
+  for (const bar of bars) {
+    barIndex++;
+    previousBreakLevel = reclaimed ?? undefined;
+    retestLevel = undefined;
+    closedRetest = undefined;
+    if (pendingRetest) {
+      const held = buy ? bar.close > pendingRetest.level : bar.close < pendingRetest.level;
+      const touched = buy ? bar.low <= pendingRetest.level : bar.high >= pendingRetest.level;
+      if (held && touched) retestLevel = pendingRetest.level;
+      if (!held || touched || barIndex >= pendingRetest.expires) {
+        if (retestLevel === undefined) closedRetest = { level: pendingRetest.level, failed: !held };
+        pendingRetest = undefined;
+      }
+    }
+    followThroughLevel = previous && reclaimed !== null &&
+      (buy ? bar.close > previous.high : bar.close < previous.low) ? reclaimed : undefined;
+    previous = bar;
+    reclaimed = null;
+    // Honor the already displayed closing threshold even on a bearish-bodied
+    // gap up (or bullish-bodied gap down). A new pullback only replaces an
+    // unbroken level.
+    if (level !== null && (buy ? bar.close > level : bar.close < level)) {
+      reclaimed = level;
+      pendingRetest = { level, expires: barIndex + 3 };
+      level = null;
+    } else if (buy ? bar.close < bar.open : bar.close > bar.open) {
+      level = buy ? bar.high : bar.low;
+    }
+  }
+  return { side, level: reclaimed ?? level, confirmed: reclaimed !== null,
+    ...(retestLevel !== undefined ? { retestLevel } : {}),
+    ...(closedRetest && reclaimed === null ? { closedRetest } : {}),
+    ...(previousBreakLevel !== undefined ? { previousBreakLevel } : {}),
+    ...(pendingRetest && reclaimed === null ? { pendingRetestLevel: pendingRetest.level } : {}),
+    ...(pendingRetest ? { retestBarsLeft: pendingRetest.expires - barIndex } : {}),
+    ...(followThroughLevel !== undefined ? { followThroughLevel } : {}) };
+}
+
 /**
  * Plain name for what the analysis actually measured. The analyser has no
  * range, pullback, retest or continuation detector: its bias is the sign of the
@@ -1410,7 +1752,9 @@ export function setupTypeFor(a: MarketAnalysis, mayShowBias = true): string {
 export function statusBadgeFor(a: MarketAnalysis, opp: OpportunityScore): StatusBadge {
   if (a.recommendedAction === "REJECT" || opp.label === "REJECT") {
     if (a.marketBias === "choppy") return "CHOPPY_MARKET";
-    if (a.riskScore > 65) return "SPREAD_TOO_HIGH";
+    // Only a failed spread rule is "spread too wide". The risk score is not a
+    // spread reading: a no-data row carries risk 100 and used to land here.
+    if (a.rulesFailed.includes("spread_acceptable")) return "SPREAD_TOO_HIGH";
     // "Rejected by risk" only when the analysis rejected the setup or a rule
     // actually failed. A row that passed every rule and is in the REJECT band
     // only because its opportunity score is under 60 has a weak score, not a
@@ -1523,11 +1867,15 @@ async function analyzeViaRouter(
    *  from "unknown" and is reported as null, never as a zero-cost spread).
    *  Feeds opportunityScore's spreadCondition factor — never riskScore. */
   quoteSpreadPrice: number | null;
+  feedSpread?: ScannerOpportunity["feedSpread"];
+  bidAsk?: ScannerOpportunity["bidAsk"];
   quoteUsable: boolean;
   /** How the quote binds to these bars (LAST_ONLY = fresh price, no spread).
    *  Reason input only — quoteUsable stays false for LAST_ONLY. */
   quoteBinding: ScannerQuoteBinding;
   sourceIdentity: string;
+  timingObservation: ScannerTimingObservation;
+  attribution: ReturnType<typeof seriesAttributionFrom>;
 } | null> {
   try {
     // Bounded fan-out: route the candle + quote lookups through the SHARED
@@ -1552,7 +1900,10 @@ async function analyzeViaRouter(
       ? { mid: binding.mid, spread: binding.spread } : null;
     // A closed candle can support historical context, but quoteUsable below
     // prevents its close or an unknown spread from becoming live trade geometry.
-    const quote = usableQuote ? { mid: usableQuote.mid, spread: usableQuote.spread ?? 0 }
+    // The routed quote is a shared feed's (or some bridge's) quote, never the
+    // viewer's own venue: it feeds the scores, but the spread rule stays
+    // unchecked here and is judged per viewer (scannerSpreadVenue.ts).
+    const quote = usableQuote ? { mid: usableQuote.mid, spread: usableQuote.spread ?? 0, spreadIsExecutionVenue: false }
       : { mid: last.c, spread: 0 };
     // Freshness must describe the accepted CLOSED analysis window. Forming or
     // future tails cannot make older closed history look current. Keep the same
@@ -1564,6 +1915,7 @@ async function analyzeViaRouter(
       sym, tf, candles, quote, "LIVE_FEED",
       cr.primaryProvider ?? undefined,
     );
+    const sourceIdentity = scannerSourceIdentity(cr);
     return {
       analysis,
       trailingIntervals,
@@ -1572,9 +1924,15 @@ async function analyzeViaRouter(
       regimeCandles: prepared.openClosed,
       primaryProvider: cr.primaryProvider ?? null,
       quoteSpreadPrice: usableQuote?.spread ?? null,
+      feedSpread: usableQuote && usableQuote.spread != null && usableQuote.spread > 0
+        ? { spread: usableQuote.spread, mid: usableQuote.mid, provider: cr.primaryProvider ?? null }
+        : undefined,
+      bidAsk: usableQuote && qr.quote?.bid != null && qr.quote.ask != null ? { bid: qr.quote.bid, ask: qr.quote.ask } : undefined,
       quoteUsable: usableQuote !== null,
       quoteBinding: binding.binding,
-      sourceIdentity: scannerSourceIdentity(cr),
+      sourceIdentity,
+      timingObservation: { observedAt: now, sourceIdentity, lastClosed: prepared.openClosed.at(-1)!, quote: qr },
+      attribution: seriesAttributionFrom(cr.provenance),
     };
   } catch { return null; }
 }
@@ -1693,13 +2051,26 @@ export async function scanSymbolTimeframe(sym: string, tf: string): Promise<Scan
     // scannerConfirmAllowed is true for this symbol/timeframe. Fail-safe:
     // absent cache → false (never fabricate confirmation on unverified data).
     let chartConfirmed = false;
+    let structureChart: ChartIntelligenceState | null = null;
     {
-      const cached =
-        getCachedIntelligenceContext(sym, tf as ChartTimeframe, 300) ??
-        getCachedIntelligenceContext(sym, tf as ChartTimeframe, 200);
-      if (cached) {
-        chartConfirmed = cached.state.gateOutput.scannerConfirmAllowed;
+      const publicFeed = a.feedProvider === "deriv_public";
+      const directional = a.recommendedAction === "BUY" || a.recommendedAction === "SELL";
+      // Chart intelligence always timestamps the bar at its open, even on a
+      // provider whose raw candles carry their closing timestamp.
+      const last = routed?.regimeCandles.at(-1);
+      const matchesBar = (state: ChartIntelligenceState) => chartDescribesClosedBar(state, a.feedProvider, last);
+      const longer = getCachedIntelligenceContext(sym, tf as ChartTimeframe, 300);
+      const shorter = getCachedIntelligenceContext(sym, tf as ChartTimeframe, 200);
+      const cached = publicFeed ? selectScannerChartContext(longer, shorter, a.feedProvider, last) : longer ?? shorter;
+      let chart = cached?.state ?? null;
+      if (publicFeed && ds === "LIVE_FEED" && routed?.quoteUsable && directional && last && !chart) {
+        chart = await runWithScannerBudget(() => buildChartIntelligenceState(sym, tf as ChartTimeframe, 200, matchesBar)).catch(() => null);
       }
+      const sameClosedBar = !!chart?.aiUsable && matchesBar(chart);
+      chartConfirmed = !!chart?.gateOutput.scannerConfirmAllowed &&
+        (!publicFeed || (ds === "LIVE_FEED" && routed?.quoteUsable === true && directional && sameClosedBar));
+      const sameWriter = sameChartSeriesWriter(routed?.attribution, cached?.seriesAttribution);
+      if (chartConfirmed && sameClosedBar && (publicFeed || sameWriter)) structureChart = chart;
     }
 
     // Task #412 — availability truth derived from the resolved data source.
@@ -1774,6 +2145,19 @@ export async function scanSymbolTimeframe(sym: string, tf: string): Promise<Scan
     // data). The verdict's downgrade-only `scannerTruthImpact` is folded into
     // computeFinalRead/scannerActionability later; it can never raise a read.
     // Fail-open: the service returns null on any error / insufficient window.
+    const movement = structureChart?.candleStats?.direction;
+    const momentumDirection: "bullish" | "bearish" | "neutral" = movement === "up" ? "bullish" : movement === "down" ? "bearish" : "neutral";
+    const proximity = structureChart?.marketUnderstanding?.levels && structureChart.fastFlags
+      ? chartLevelProximity(structureChart) : null;
+    const structureContext = {
+      momentumAligned: structureChart?.fastFlags?.momentumBurst === true,
+      momentumDirection,
+      nearSupportResistance: proximity?.atKeyLevel ?? false,
+      distanceToSrAtr: proximity?.distanceToSrAtr ?? null,
+      volatilityAtr: structureChart?.candleStats?.atr ?? null,
+    };
+    let patternTrigger: ScannerOpportunity["patternTrigger"];
+    let patternConfirmationLevel: number | undefined;
     let patternImpact: ScannerOpportunity["patternImpact"];
     if (routed?.rawCandles && routed.rawCandles.length > 0) {
       const verdict = buildPatternTruthVerdict({
@@ -1787,12 +2171,13 @@ export async function scanSymbolTimeframe(sym: string, tf: string): Promise<Scan
         sufficiencyAllowsSetup: sufficiency.canShowTradeSetup === true,
         chartReadConfidenceLow: false,
         trend: a.marketBias === "bullish" || a.marketBias === "bearish" ? a.marketBias : "neutral",
-        momentumAligned: false,
-        nearSupportResistance: false,
-        distanceToSrAtr: null,
-        volatilityAtr: null,
+        ...structureContext,
       });
       patternImpact = verdict?.scannerTruthImpact;
+      if (chartConfirmed && sufficiency.canShowTradeSetup && verdict?.dominantPattern) {
+        patternConfirmationLevel = verdict.confirmationLevel ?? undefined;
+        patternTrigger = { name: verdict.dominantPattern.name, confirmed: verdict.status === "confirmed", bias: verdict.bias, invalidation: verdict.invalidationLevel, retest: verdict.dominantPattern.retest };
+      }
     }
 
     // ── TRENDLINE TRUTH (Task #649) — display-only CHILD input ─────────────────
@@ -1801,6 +2186,9 @@ export async function scanSymbolTimeframe(sym: string, tf: string): Promise<Scan
     // data). The verdict's downgrade-only `scannerTruthImpact` is folded into
     // computeFinalRead/scannerActionability later; it can never raise a read.
     // Fail-open: the service returns null on any error / insufficient window.
+    let trendlineTrigger: ScannerOpportunity["trendlineTrigger"];
+    let trendlineConfirmationLevel: number | undefined;
+    let trendlineTransition: ScannerOpportunity["trendlineTransition"];
     let trendlineImpact: ScannerOpportunity["trendlineImpact"];
     if (routed?.rawCandles && routed.rawCandles.length > 0) {
       const tlVerdict = buildTrendlineTruthVerdict({
@@ -1814,12 +2202,17 @@ export async function scanSymbolTimeframe(sym: string, tf: string): Promise<Scan
         sufficiencyAllowsSetup: sufficiency.canShowTradeSetup === true,
         chartReadConfidenceLow: false,
         trend: a.marketBias === "bullish" || a.marketBias === "bearish" ? a.marketBias : "neutral",
-        momentumAligned: false,
-        nearSupportResistance: false,
-        distanceToSrAtr: null,
-        volatilityAtr: null,
+        ...structureContext,
       });
       trendlineImpact = tlVerdict?.scannerTruthImpact;
+      if (chartConfirmed && sufficiency.canShowTradeSetup && tlVerdict?.dominantTrendline) {
+        trendlineConfirmationLevel = tlVerdict.confirmationLevel ?? undefined;
+        if (tlVerdict.patternChange.kind !== "none") {
+          const { reason, to } = tlVerdict.patternChange;
+          trendlineTransition = { reason, to };
+        }
+        trendlineTrigger = { name: tlVerdict.dominantTrendline.name, confirmed: tlVerdict.status === "confirmed", bias: tlVerdict.dominantTrendline.bias, side: tlVerdict.trendlineChange.bias, reclaimed: tlVerdict.status === "reclaimed" };
+      }
     }
 
     // ── READABILITY CONTRACT (display-only) ────────────────────────────────────
@@ -1842,6 +2235,17 @@ export async function scanSymbolTimeframe(sym: string, tf: string): Promise<Scan
       symbol: sym, timeframe: tf, bias: displayBias,
       recommendedAction: displayAction,
       setupType: setupTypeFor(a, mayShowBias),
+      bidAsk: routed?.bidAsk,
+      feedSpread: routed?.feedSpread,
+      momentumConfirmation: structureChart?.fastFlags?.populated && structureChart.candleStats?.lastClose != null
+        && structureChart.candleStats.nextMomentumRangeAbove != null
+        ? { lastClose: structureChart.candleStats.lastClose, rangeAbove: structureChart.candleStats.nextMomentumRangeAbove }
+        : undefined,
+      entryRoom: sufficiency.canShowTradeSetup && chartConfirmed
+        ? measureScannerEntryRoom(displayAction, routed?.bidAsk, a.stopLoss, a.takeProfit,
+          structureChart?.marketUnderstanding?.levels?.levels ?? [])
+        : undefined,
+      driftTrigger: driftPullbackTrigger(routed?.regimeCandles ?? [], displayAction),
       score: displayConfidenceScore, confidenceScore: displayConfidenceScore, riskScore: a.riskScore,
       entrySniperScore: displayEntrySniperScore,
       riskRewardRatio: a.riskRewardRatio,
@@ -1870,10 +2274,15 @@ export async function scanSymbolTimeframe(sym: string, tf: string): Promise<Scan
       regime,
       featureSnapshot,
       patternImpact,
+      patternConfirmationLevel, patternTrigger,
       trendlineImpact,
+      trendlineConfirmationLevel, trendlineTrigger, trendlineTransition,
       ...scannerCalibrationFields(sym, tf, displayAction, displayConfidenceScore),
     };
-    if (routed) bindScannerSource(op, routed.sourceIdentity);
+    if (routed) {
+      bindScannerSource(op, routed.sourceIdentity);
+      op[timingObservation] = routed.timingObservation;
+    }
     // Agent Ecosystem advisory (Phase 0). Bounded, advisory-only re-weighting by
     // the responsible agents' trust + lifecycle health. Fail-open: any error
     // leaves the base opportunity score untouched — advisory must never break or
@@ -1984,7 +2393,6 @@ export async function scanOnceSnapshot(opts: ScanOpts = {}): Promise<ScannerSnap
   const key = JSON.stringify(request);
   return scanCoordinator.run(key, async () => {
     const started = performance.now();
-    const generatedAt = new Date().toISOString();
     const { universe, syms, tfs } = request;
     // Bounded fan-out over every symbol×timeframe pair. Previously a fully
     // sequential loop; now the SAME worker-pool limiter caps how many per-symbol
@@ -2013,7 +2421,9 @@ export async function scanOnceSnapshot(opts: ScanOpts = {}): Promise<ScannerSnap
       universe, symbols: syms, timeframes: tfs, opportunities: ranked,
       timeframeCoverage: buildTimeframeCoverage(syms, tfs, out, skipped),
       skippedPairs: skipped.length,
-      generatedAt,
+      // The batch becomes available after the sweep. Each row retains its own
+      // observation time so early rows in a long sweep can expire independently.
+      generatedAt: new Date().toISOString(),
       durationMs: Math.round(performance.now() - started),
     };
   }, publishScanSnapshot);

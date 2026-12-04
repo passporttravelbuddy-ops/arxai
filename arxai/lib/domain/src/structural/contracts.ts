@@ -113,8 +113,25 @@ export interface ForecastGrade {
   insideRange: boolean | null;
   /** Mean absolute error of the middle path's closes, as a fraction of price. */
   middlePathError: number | null;
+  /** Per-close errors in instrument price points on the favored route and the unchanged-price benchmark. */
+  priceScore?: { method: PriceEstimate["method"]; matched: number; mae: number; flatMae: number };
+  routeScore?: { scenario: Scenario; matched: number; mae: number; flatMae: number };
+}
+/** A per-candle median price estimate conditional on the first break in this window. */
+export interface ForecastRoute {
+  scenario: Scenario;
+  matches: number;
+  candles: StructuralBar[];
+}
+export interface PriceEstimate {
+  method: "FLAT" | "ANALOG_MEDIAN";
+  tested: number;
+  candles: StructuralBar[];
 }
 export interface StructuralForecast {
+  paperInstruction?: import("./paperInstruction.js").ForecastPaperInstruction;
+  atiSpecialists?: import("./atiSpecialists.js").SpecialistReceipt;
+  atiEarlyBreak?: import("./atiValidation.js").AtiEarlyBreak;
   version: string; asOf: number; origin: DataOrigin; modelId: string;
   featureVersion: string; eventDefinitionVersion: string;
   trainedThrough: number; features: number[]; preBreakEligible: boolean;
@@ -128,12 +145,17 @@ export interface StructuralForecast {
   /** Bars of the 60 modelled that the requested window covers; absent means 60. */
   horizonBars?: number;
   /** Which engine drew the bull-bear range for this market, and the out-of-sample evidence. Absent on older forecasts. */
-  range?: { engine: "HISTORY" | "VOLATILITY"; reason: string; tested: number; historyInside: number | null; volatilityInside: number | null };
+  range?: { engine: "HISTORY" | "VOLATILITY"; reason: string; tested: number; historyInside: number | null; volatilityInside: number | null;
+    /** What sized the volatility range: the hour-of-week forecast (M15/H1) or the last 120 bars. Absent on older forecasts. */
+    volatility?: "HOUR_OF_WEEK" | "RECENT_120_BARS" };
   /** True only when the analogs' up/down share reliably beat a coin flip on this market's untested setups. */
   directionEdge?: boolean;
   horizonId?: string;
   /** Bull / middle / bear projected paths; absent on forecasts saved before them. */
   trajectories?: Trajectory[];
+  /** Saved at issue time. Each route uses only completed historical matches. Older forecasts contain ranges only. */
+  routes?: ForecastRoute[];
+  priceEstimate?: PriceEstimate;
   /** Calibration applied to this window's probabilities, if any was learned. */
   calibration?: CalibrationRecord;
   /** Present when this forecast updates one whose window was still open. */
@@ -143,6 +165,7 @@ export const forecastStepMs = (f: Pick<StructuralForecast, "stepMs">): number =>
 export const forecastHorizonBars = (f: Pick<StructuralForecast, "horizonBars">): number => f.horizonBars ?? 60;
 export const forecastHorizonId = (f: Pick<StructuralForecast, "horizonId">): string => f.horizonId ?? DEFAULT_FORECAST_HORIZON;
 export interface ForecastScore {
+  atiValidation?: import("./atiValidation.js").AtiStructuralOutcome;
   evaluationVersion: string;
   /** Counted in bars of the forecast's bar length (minutes for one-minute bars). */
   horizon: number; minutes?: number; observedThrough: number; outcome: Scenario;

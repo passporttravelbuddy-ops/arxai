@@ -12,7 +12,7 @@ import { executeStudyRequest, registerChartStudyAssistant } from "@/lib/chart-en
 import { registerChartResearchAssistant, answerChartResearchFollowup, type ChartResearchExplanation } from "@/lib/chart-research/chartResearchAssistant";
 import { CandleCloseCountdown } from "./CandleCloseCountdown";
 import { ChartLayersMenu } from "./ChartLayersMenu";
-import { StructuralForecastPanel, type ForecastDrawPath } from "./StructuralForecastPanel";
+import { StructuralForecastPanel, ForecastDirectionSummary, forecastHeadline, routeProgress, type ForecastDrawPath, type ForecastDirectionRead } from "./StructuralForecastPanel";
 import {
   allLayers,
   overlayLayer,
@@ -284,6 +284,7 @@ export interface ARXNativeChartProps {
   onMarketFrozenChange?: (frozen: { lastBrokerTimeMs: number | null } | null) => void;
   canvasEvents?: Pick<HTMLAttributes<HTMLDivElement>, "onContextMenu" | "onPointerDown" | "onPointerUp" | "onPointerMove">;
   canvasOverlay?: ReactNode;
+  chartReadings?: ReactNode;
   /** Max candles to request (default 300; contract caps at 5000). */
   limit?: number;
   /**
@@ -344,6 +345,7 @@ export function ARXNativeChart({
   onMarketFrozenChange,
   canvasEvents,
   canvasOverlay,
+  chartReadings,
   limit = 300,
   overlays: suppliedOverlays = EMPTY_OVERLAYS,
   onChartContextChange,
@@ -364,6 +366,8 @@ export function ARXNativeChart({
   const [preferences, setPreferences] = useState(() => validatePreferences(readChartStorage(preferencesKey) ?? readChartStorage(PREFERENCES_KEY)));
   const [preferencesSaved, setPreferencesSaved] = useState(true);
   const [layers, setLayers] = useState<ChartLayerVisibility>(() => allLayers(true));
+  const [forecastRead, setForecastRead] = useState<ForecastDirectionRead | null>(null);
+  const [showOriginalForecast, setShowOriginalForecast] = useState(false);
   const [scenarioGhostPaths, setScenarioGhostPaths] = useState<ChartGhostPath[]>([]);
   const [renderVerdict, setRenderVerdict] = useState<RenderVerdict | null>(null);
   const scaleMode = preferences.scale;
@@ -681,12 +685,21 @@ export function ARXNativeChart({
     }),
     [scenarioGhostPaths, chartStepSec],
   );
+  const favoredBreak = forecastRead?.symbol === resolvedSymbol && forecastRead.timeframe === timeframe
+    ? forecastRead.favoredBreak : null;
   const visibleScenarioPaths = useMemo(
     () => scenarioPathsOnThisChart.filter((path) => {
+      if (path.faded && !showOriginalForecast) return false;
       const layer = SCENARIO_LAYERS[path.id as keyof typeof SCENARIO_LAYERS];
       return layer ? layers[layer] : false;
+    }).map(path => {
+      const up = path.id === "BULL" || path.id === "UP_FIRST";
+      const down = path.id === "BEAR" || path.id === "DOWN_FIRST";
+      if (path.faded || !favoredBreak || (!up && !down)) return path;
+      const favored = favoredBreak === "up" ? up : down;
+      return { ...path, lineWidth: favored ? 4 : 1 };
     }),
-    [scenarioPathsOnThisChart, layers],
+    [scenarioPathsOnThisChart, layers, showOriginalForecast, favoredBreak],
   );
   const layerAvailability = useMemo(() => {
     const counts: Partial<Record<ChartLayerId, number>> = {
@@ -933,9 +946,13 @@ export function ARXNativeChart({
     updateLegend(inspectedCandleRef.current);
   }, [displayZone, utcClockQualified, chartEpoch, updateLegend]);
 
-  useEffect(() => { adapterRef.current?.resize(undefined, effectiveHeight); }, [effectiveHeight, chartEpoch]);
   useEffect(() => {
-    if (!compactDesktopWorkspace || expanded) return;
+    // Canvas sizing follows the renderer and layout. A change in feed identity
+    // rebinds the data on that renderer without resetting its backing bitmap.
+    if (!compactDesktopWorkspace || expanded) {
+      adapterRef.current?.resize(undefined, effectiveHeight);
+      return;
+    }
     const container = containerRef.current;
     if (!container) return;
     const plot = container.parentElement;
@@ -943,9 +960,21 @@ export function ARXNativeChart({
     const accountStrip = container.closest(".arx-workspace-body")?.querySelector<HTMLElement>(".arx-account-strip");
     let active = true;
     let lastApplied: number | undefined;
+    const applyHeight = (height: number) => {
+      if (height > 0 && height !== lastApplied) {
+        adapterRef.current?.resize(undefined, height);
+        lastApplied = height;
+      }
+    };
     const syncHeight = () => {
       const view = container.ownerDocument.defaultView;
-      if (!active || !container.isConnected || !view || view.innerWidth < 1024) return;
+      if (!active || !container.isConnected || !view) return;
+      if (view.innerWidth < 1024) {
+        plot?.style.removeProperty("--arx-compact-plot-height");
+        plot?.style.removeProperty("--arx-compact-plot-max");
+        applyHeight(effectiveHeight);
+        return;
+      }
       const deskHeight = (main?.clientHeight || view.innerHeight) - (accountStrip?.getBoundingClientRect().height || 0) - 8;
       const ceiling = Math.max(1, Math.floor(Math.min(view.innerHeight * .65, deskHeight)));
       const target = Math.min(Math.max(390, Math.floor(view.innerHeight * .60)), ceiling);
@@ -953,11 +982,7 @@ export function ARXNativeChart({
       // feedback loop. Never use an unbounded observed height as engine input.
       plot?.style.setProperty("--arx-compact-plot-height", `${target}px`);
       plot?.style.setProperty("--arx-compact-plot-max", `${ceiling}px`);
-      const next = Math.min(container.clientHeight, target);
-      if (next > 0 && next !== lastApplied) {
-        adapterRef.current?.resize(undefined, next);
-        lastApplied = next;
-      }
+      applyHeight(Math.min(container.clientHeight, target));
     };
     const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(syncHeight);
     for (const target of [container, main, accountStrip]) if (target) observer?.observe(target);
@@ -970,7 +995,7 @@ export function ARXNativeChart({
       plot?.style.removeProperty("--arx-compact-plot-height");
       plot?.style.removeProperty("--arx-compact-plot-max");
     };
-  }, [compactDesktopWorkspace, expanded, chartEpoch]);
+  }, [compactDesktopWorkspace, expanded, effectiveHeight, engineGeneration]);
   useEffect(() => { adapterRef.current?.setScaleMode?.(scaleMode); }, [scaleMode, chartEpoch]);
   useEffect(() => { adapterRef.current?.setPriceOnlyScale?.(preferences.priceOnlyScale === true); }, [preferences.priceOnlyScale, chartEpoch]);
   useEffect(() => { adapterRef.current?.setPriceScaleInverted?.(preferences.inverted === true); }, [preferences.inverted, chartEpoch]);
@@ -1070,7 +1095,8 @@ export function ARXNativeChart({
   const hasQualifiedTradeVolume = useMemo(() => mergedEngineCandles.some(candle => observedTradeVolume(candle.volumeEvidence) != null), [mergedEngineCandles]);
   const displayStudies = useMemo(() => chartDisplayStudies(preferences.studies, preferences.volumePane !== false, hasQualifiedTickVolume, hasQualifiedTradeVolume), [preferences.studies, preferences.volumePane, hasQualifiedTickVolume, hasQualifiedTradeVolume]);
   const tradeVolumeSelected = displayStudies.some(study => ["trade_volume","vwap"].includes(study.kind) && study.lineStyles?.[0]?.visible !== false);
-  const tickVolumeSelected = displayStudies.some(study => study.kind === "tick_volume" && study.lineStyles?.[0]?.visible !== false);
+  const tickVolumeUnavailable = preferences.volumePane !== false && hasCandles && !hasQualifiedTickVolume
+    && (!hasQualifiedTradeVolume || preferences.studies.some(study => study.kind === "tick_volume" && study.lineStyles?.[0]?.visible !== false));
   useEffect(() => {
     adapterRef.current?.setStudies?.(displayStudies);
     updateLegend(inspectedCandleRef.current);
@@ -1108,6 +1134,10 @@ export function ARXNativeChart({
   );
 
   const historySource = data?.feedStatus?.source ?? null;
+  const routeRead = (forecastRead?.view === "routes" || forecastRead?.view === "estimate") && forecastRead.symbol === resolvedSymbol && forecastRead.timeframe === timeframe ? forecastRead : null;
+  const scoredPath = routeRead?.view === "estimate" ? routeRead.priceEstimate : routeRead?.route;
+  const routeStats = scoredPath?.candles.length && routeRead?.provider === historySource && historySource
+    ? routeProgress(scoredPath, candles, historySource, Date.now()) : null;
 
   // ── Push data into the existing series on every poll WITHOUT recreating the
   //    chart. The adapter reconciles the current visible range, so the forming last
@@ -1409,8 +1439,9 @@ export function ARXNativeChart({
   }, [layers.drawings, chartEpoch]);
 
   useEffect(() => {
-    adapterRef.current?.setGhostPaths?.(visibleScenarioPaths);
-  }, [visibleScenarioPaths, chartEpoch]);
+    // Fit the projection only after real candles for its timeframe are on the axis.
+    adapterRef.current?.setGhostPaths?.(hasCandles ? visibleScenarioPaths : []);
+  }, [visibleScenarioPaths, chartEpoch, hasCandles]);
 
   useEffect(() => {
     const adapter = adapterRef.current;
@@ -1711,7 +1742,7 @@ export function ARXNativeChart({
           {expanded ? <Minimize2 className="mr-1 h-3.5 w-3.5" /> : <Maximize2 className="mr-1 h-3.5 w-3.5" />}
           <span className={mobileLayout ? "sr-only" : undefined}>{expanded ? "Exit fullscreen" : "Fullscreen"}</span>
         </Button>);
-  const timeframeControls = (<div className={`flex items-center gap-1 ${compactDesktopWorkspace ? "w-full flex-nowrap overflow-x-auto py-0.5" : "flex-wrap"}`} data-testid="arx-native-tf-controls">
+  const timeframeControls = (<div className={`flex items-center gap-1 ${compactDesktopWorkspace ? "w-full min-w-0 flex-wrap py-0.5" : "flex-wrap"}`} data-testid="arx-native-tf-controls">
             {hasCandles && (
               <span className={`mr-1 text-[10px] text-zinc-500 ${compactDesktopWorkspace ? "shrink-0 whitespace-nowrap" : ""}`} data-testid="arx-native-timezone" title={timeAxisTitle}>
                 {timeAxisLabel}
@@ -1875,7 +1906,7 @@ export function ARXNativeChart({
   // Sections stay mounted; the window shows the one that was asked for.
   const sectionClass = (name: "tools" | "forecast" | "read") => !detailsAsPopup || detailsSection === "all" || detailsSection === name ? "contents" : "hidden";
   const clockStatus = utcClockQualified ? "Clock: UTC" : "Source clock · UTC unverified";
-  const volumeToggle = <Button size="sm" variant="outline" className="h-7 px-2 text-xs" aria-pressed={preferences.volumePane !== false} onClick={() => setPreferences(previous => ({ ...previous, volumePane: previous.volumePane === false }))} data-testid="chart-volume-toggle">Volume {preferences.volumePane === false ? "off" : "on"}</Button>;
+  const volumeToggle = <Button size="sm" variant="outline" className="h-7 px-2 text-xs" aria-pressed={preferences.volumePane !== false} onClick={() => setPreferences(previous => ({ ...previous, volumePane: previous.volumePane === false }))} data-testid="chart-volume-toggle" title="Show volume when the feed supplies qualified observations">Volume {preferences.volumePane === false ? "off" : hasQualifiedTickVolume || hasQualifiedTradeVolume ? "on" : "unavailable"}</Button>;
   const compactQuickTools = compactDesktopWorkspace ? (
     <div
       className="flex min-w-0 flex-wrap items-center gap-2 border-b border-zinc-800 px-2 py-1.5"
@@ -1932,13 +1963,17 @@ export function ARXNativeChart({
       <output ref={linkStatusRef} aria-label="Linked chart history status" className="block px-3 text-xs text-amber-300 empty:hidden" />
   </Fragment>;
 
+  const showForecastTimeframe = useCallback((tf: string) => {
+    if (isChartInterval(tf)) setTimeframe(tf);
+  }, [setTimeframe]);
+
   const chartDetailsContent = <>
     <div className={sectionClass("tools")} data-testid="arx-details-section-tools">
     {chartControls}
     {researchOpen&&<Suspense fallback={<p role="status" className="p-3 text-xs">Opening historical research tools…</p>}><ChartResearchWorkbench key={chartContext} data={data} symbol={resolvedSymbol} timeframe={timeframe} canonicalBars={mergedEngineCandles} getVisibleBars={researchVisibleBars} request={researchRequest?.context===chartContext?researchRequest:null} onOverlays={acceptResearchOverlays} onExplanation={acceptResearchExplanation} onClose={()=>setResearchOpen(false)}/></Suspense>}
     </div>
     <div className={sectionClass("forecast")} data-testid="arx-details-section-forecast">
-    <div id="arx-structural-forecast" data-testid="arx-structural-forecast"><StructuralForecastPanel key={`structural:${resolvedSymbol}`} symbol={resolvedSymbol} onPaths={acceptScenarioPaths} chartTimeframe={timeframe} onShowOnTimeframe={tf => { if (isChartInterval(tf)) setTimeframe(tf); }} /></div>
+    <div id="arx-structural-forecast" data-testid="arx-structural-forecast"><StructuralForecastPanel key={`structural:${resolvedSymbol}`} symbol={resolvedSymbol} onPaths={acceptScenarioPaths} onDirectionRead={setForecastRead} chartTimeframe={timeframe} onShowOnTimeframe={showForecastTimeframe} /></div>
     </div>
     <div className={sectionClass("read")} data-testid="arx-details-section-read">
       <div id="arx-smart-chart-read" data-testid="arx-smart-chart-read"><SmartChartReader key={`${resolvedSymbol}:${timeframe}:${evidenceIdentity??"unidentified"}`} adapter={adapterRef.current} epoch={chartEpoch} symbol={resolvedSymbol} timeframe={timeframe} data={data} older={deepHistory.analysisCandles} historyEvidence={deepHistory.analysisEvidence} liveConfirmed={isLivePriceAffordance} readFailed={query.isError} view={preferences} /></div>
@@ -2095,7 +2130,7 @@ export function ARXNativeChart({
       {compactQuickTools}
       {replayError && <p className={compactDesktopWorkspace ? "px-2 pb-1 text-xs text-amber-300" : "px-3 pb-2 text-xs text-amber-300"} role="status">{replayError}</p>}
       {tradeVolumeSelected && hasCandles && <p className={compactDesktopWorkspace ? "px-2 pb-1 text-xs text-amber-300" : "px-3 pb-2 text-xs text-amber-300"} role="status">{hasQualifiedTradeVolume ? "Trade volume and VWAP use qualified provider-reported trade units on original closed bars, not tick counts or proven shares. Only loaded observations are covered; missing, zero or partial volume stays blank and holds later cumulative VWAP. Saved anchors stay bound to their original series." : "Trade volume / VWAP unavailable: no qualified positive traded quantities for these loaded candles. Tick counts and missing or zero volume are not substituted."}</p>}
-      {tickVolumeSelected && hasCandles && !hasQualifiedTickVolume && <p className={compactDesktopWorkspace ? "px-2 pb-1 text-xs text-amber-300" : "px-3 pb-2 text-xs text-amber-300"} role="status">Tick volume unavailable for these loaded candles: no qualified per-bar tick counts were supplied. Tick volume is not traded size; missing counts stay blank.</p>}
+
       {!supportedTimeframe && <p className={compactDesktopWorkspace ? "px-2 pb-1 text-xs text-amber-300" : "px-3 pb-2 text-xs text-amber-300"} role="status">{chartIntervalLimitation(timeframe) ?? "This chart interval is unsupported."}</p>}
 
       {/* This is a presentation of the existing owners, not another verdict.
@@ -2119,6 +2154,7 @@ export function ARXNativeChart({
           <summary className={`cursor-pointer px-3 ${compactDesktopWorkspace ? "py-1" : "py-1.5"} text-xs leading-4 text-zinc-300 focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary`}>
             <span>Chart evidence details</span><span className="ml-2 text-zinc-400">{stripLabel} · {timeframe}</span>
           </summary>
+      {tickVolumeUnavailable && <p className={compactDesktopWorkspace ? "px-2 pb-1 text-xs text-amber-300" : "px-3 pb-2 text-xs text-amber-300"} role="status">Tick volume unavailable for these loaded candles.</p>}
       {/* Feed strip — the server's grade of the candle response on screen
           (capped exactly like the header chip) and the specific reason when it
           is stale, invalid or unavailable. Informational only; it never gates
@@ -2239,6 +2275,32 @@ export function ARXNativeChart({
         </details>
       </section>
 
+      {forecastRead?.symbol === resolvedSymbol && forecastRead.timeframe === timeframe && (
+        <details aria-label="Chart forecast" className="border-t border-border px-3 text-xs">
+          <summary className="cursor-pointer py-2">
+            <strong>{forecastHeadline(forecastRead)}</strong> · {forecastRead.window}
+            <span className="ml-2 text-muted-foreground">{forecastRead.savedFallback ? "Saved forecast · live update unavailable" : Date.now() >= forecastRead.endsAt ? "Forecast ended" : "Forecast details"}</span>
+          </summary>
+          <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 pb-2">
+          <ForecastDirectionSummary read={forecastRead} />
+          {routeRead && <div data-testid="forecast-route-progress" className="min-w-0 text-xs">
+            {routeStats ? <>
+              {routeStats.next && <span>{routeRead.view === "estimate" ? "Estimated close" : "Close if the favored break occurs"} {formatInstrumentPrice(routeStats.next.close, pricePrecision)} at {new Date(routeStats.next.closeTime).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}. </span>}
+              {routeStats.mae !== null && routeStats.flatMae !== null
+                ? <span>{routeStats.matched} matched closes · mean error {formatInstrumentPrice(routeStats.mae, pricePrecision)} pts · flat-price error {formatInstrumentPrice(routeStats.flatMae, pricePrecision)} pts</span>
+                : <span>Scoring begins with the first matching closed candle.</span>}
+            </> : routeRead.favoriteScenario && !routeRead.route?.candles.length ? "Too few historical matches to estimate the favored route." : null}
+          </div>}
+          <div className="flex flex-wrap items-center gap-x-3 text-[11px] text-muted-foreground">
+            {favoredBreak && visibleScenarioPaths.some(p => p.lineWidth === 4) && <span>Thick line shows the favored first break</span>}
+            {visibleScenarioPaths.some(p => !p.faded && p.id === "BULL") && visibleScenarioPaths.some(p => !p.faded && p.id === "BEAR") &&
+              <span title="The model aims to include the middle 50% of ending prices. Actual coverage is measured in Forecast.">Shading shows the projected range</span>}
+            {scenarioPathsOnThisChart.some(p => p.faded) &&
+              <label className="inline-flex items-center gap-1"><input type="checkbox" checked={showOriginalForecast} onChange={e => setShowOriginalForecast(e.target.checked)} /> Show dashed original forecast</label>}
+          </div>
+          </div>
+        </details>
+      )}
       <CardContent key="plot" className={compactWorkspace ? "arx-native-plot relative p-0" : "relative p-0"}>
         {/* The chart canvas is always mounted so the v5 series handle is stable;
             overlays cover it for loading / empty / error. */}
@@ -2330,6 +2392,7 @@ export function ARXNativeChart({
           </div>
         )}
       </CardContent>
+      {chartReadings}
       <output ref={legendRef} aria-label="Candle time, OHLC prices, high–low range and volume" className="block min-h-8 whitespace-normal break-words border-t border-zinc-800 pl-3 pr-20 py-2 font-mono text-[11px] leading-5 text-zinc-300" data-testid="chart-candle-inspector">
         Move the crosshair over a candle to inspect its prices, range and volume
       </output>

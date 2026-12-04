@@ -20,9 +20,8 @@
 //     belongs to the requesting user (ownMission gate); this service additionally
 //     filters by user_id. No row from one user/mission is ever returned to
 //     another.
-//   - No parallel strategy logic: direction / confidence / entry / SL / TP all
-//     originate from the existing scanner engine; this service never re-derives
-//     them.
+//   - Paper missions scout all allowed markets with the registered trend rule.
+//     Other execution modes retain their Scanner proposal source.
 import { and, desc, eq } from "drizzle-orm";
 import {
   db,
@@ -35,10 +34,12 @@ import {
 import {
   MISSION_AGENT_TEAM,
   agentProposesOn,
-  reviewProposals,
+  assessRiskObjection,
   computeEdgeScore,
+  missionSpreadStatus,
   rewardToRiskScore,
   routeOpportunities,
+  describeMissionSelection,
   computeMissionImpact,
   computeMissionMath,
   type AgentProposal,
@@ -55,8 +56,10 @@ import {
   DEFAULT_MISSION_RISK_BUDGET,
 } from "@workspace/domain/profit-mission";
 import { isApprovedArxMarket } from "@workspace/domain/market";
-import { annotateScanProposals, exposureBudgetFrom } from "./missionExecutionQuality.js";
+import { annotateScanProposals, exposureBudgetFrom, isScalpTimeframe } from "./missionExecutionQuality.js";
+import { reviewScannerOpportunities } from "./scannerReview.js";
 import { scanSymbolTimeframe, type ScannerOpportunity } from "./marketScanner.js";
+import { paperMissionSpreadShare, scoutPaperMissionMarket } from "./missionMarketSelection.js";
 import { calculatePositionSize } from "./riskGovernor/positionSizer.js";
 
 // Default discovery universe when a mission carries no explicit symbol list.
@@ -172,25 +175,32 @@ function mapUrgency(confidence: number): ProposalUrgency {
  * Honest by construction: a setup is only actionable on a selectable LIVE feed;
  * anything else becomes a context-only record explaining the honest state.
  */
-function opportunityToProposal(
+export function opportunityToProposal(
   agentKey: MissionAgentKey,
   proposalId: string,
   opp: ScannerOpportunity,
 ): AgentProposal {
   const liveAndSelectable =
     ACTIONABLE_DATA_SOURCES.has(opp.dataSource) && opp.selectable && opp.tradeable;
-  const direction = liveAndSelectable ? mapDirection(opp.recommendedAction) : "NONE";
+  const actionable = liveAndSelectable && opp.finalRead?.label === "TRADE_WATCH" && !opp.finalRead.analysisOnly;
+  const direction = actionable ? mapDirection(opp.recommendedAction) : "NONE";
+  const waitReason = opp.finalRead?.headline ?? "Waiting for a final Scanner read.";
   const confidence = liveAndSelectable ? Math.max(0, Math.min(100, opp.confidenceScore)) : 0;
-  const expectedR =
-    liveAndSelectable && Number.isFinite(opp.riskRewardRatio) && opp.riskRewardRatio > 0
-      ? opp.riskRewardRatio
-      : null;
+  const entry = direction === "BUY" ? opp.bidAsk?.ask ?? opp.entry : opp.bidAsk?.bid ?? opp.entry;
+  const sign = direction === "BUY" ? 1 : -1;
+  const risk = sign * (entry - opp.stopLoss);
+  const target = opp.entryRoom?.target ?? opp.takeProfit;
+  const reward = sign * (target - entry);
+  const expectedR = direction !== "NONE" && risk > 0 && reward > 0 && Number.isFinite(reward / risk)
+    ? reward / risk : null;
   const warnings: string[] = [];
   if (!liveAndSelectable) {
     warnings.push(
       opp.disabledReason ??
         `No confirmed live feed for ${opp.symbol} (${opp.dataSource}) — context only, no setup.`,
     );
+  } else if (!actionable) {
+    warnings.push(waitReason);
   } else if (opp.reasonToAvoid) {
     warnings.push(opp.reasonToAvoid);
   }
@@ -204,18 +214,22 @@ function opportunityToProposal(
     confidence,
     urgency: mapUrgency(confidence),
     entryPlan: {
-      entryPrice: liveAndSelectable ? opp.entry : null,
+      entryPrice: direction !== "NONE" ? entry : null,
       entryZoneLow: null,
       entryZoneHigh: null,
     },
     riskPlan: {
-      stopLoss: liveAndSelectable ? opp.stopLoss : null,
-      takeProfit: liveAndSelectable ? opp.takeProfit : null,
+      stopLoss: direction !== "NONE" ? opp.stopLoss : null,
+      takeProfit: direction !== "NONE" ? target : null,
       riskAmount: null,
       expectedR,
     },
     reason: liveAndSelectable
-      ? opp.reasonForTrade || "Setup scouted from live feed."
+      ? actionable
+        ? opp.entryRoom?.defendedLevel != null
+          ? `Take profit at defended ${direction === "BUY" ? "resistance" : "support"} at ${target}. Room from the executable entry is ${expectedR?.toFixed(2)}R.`
+          : opp.reasonForTrade || "Setup scouted from live feed."
+        : waitReason
       : `Awaiting a confirmed live feed for ${opp.symbol}.`,
     invalidationLevel: null,
     warnings,
@@ -226,6 +240,9 @@ function opportunityToProposal(
       confidenceScore: opp.confidenceScore,
       riskRewardRatio: opp.riskRewardRatio,
       recommendedAction: opp.recommendedAction,
+      scannerTarget: opp.takeProfit,
+      defendedLevel: opp.entryRoom?.defendedLevel ?? null,
+      finalRead: opp.finalRead?.label ?? null,
     },
     status: "proposed",
     riskObjection: null,
@@ -257,20 +274,23 @@ function mapEdgeFeedStatus(dataSource: ScannerOpportunity["dataSource"]): EdgeFe
 /**
  * Compose a scanner opportunity onto the pure Edge Engine input. Components come
  * straight from scanner truth (no re-derivation); honest caps come from the feed
- * status. Spread/timing stay `unknown` unless the scanner positively reports a
- * bad regime — we never fabricate a worse OR better honesty state than observed.
+ * status. The independent paper scout binds spread to its executable target.
+ * Measured same-timeframe tradeability contributes to the score.
  */
-function opportunityToEdgeInput(opp: ScannerOpportunity, direction: ProposalDirection): EdgeInput {
+export function opportunityToEdgeInput(opp: ScannerOpportunity, proposal: AgentProposal): EdgeInput {
+  const timing = opp.timingContext?.timeframe === opp.timeframe ? opp.timingContext : undefined;
+  const independent = proposal.marketSnapshot?.selectionModel === "mission_trend_continuation";
   return {
-    direction,
+    direction: proposal.direction,
     components: {
-      directionConviction: Number.isFinite(opp.confidenceScore) ? opp.confidenceScore : null,
-      entryQuality: Number.isFinite(opp.entrySniperScore) ? opp.entrySniperScore : null,
-      rewardToRisk: rewardToRiskScore(opp.riskRewardRatio),
+      directionConviction: independent ? proposal.confidence : Number.isFinite(opp.confidenceScore) ? opp.confidenceScore : null,
+      entryQuality: independent ? null : Number.isFinite(opp.entrySniperScore) ? opp.entrySniperScore : null,
+      rewardToRisk: rewardToRiskScore(proposal.riskPlan.expectedR),
+      timingQuality: timing && timing.dataQualityLabel !== "basic_timing_estimate" ? timing.tradeabilityScore : null,
     },
     honesty: {
       feedStatus: mapEdgeFeedStatus(opp.dataSource),
-      spread: "unknown",
+      spread: independent ? missionSpreadStatus(paperMissionSpreadShare(proposal), isScalpTimeframe(proposal.timeframe)) : "unknown",
       timing: "unknown",
     },
   };
@@ -319,24 +339,51 @@ export async function runMissionScan(args: {
   const proposers = MISSION_AGENT_TEAM.filter((a) => a.kind === "proposer");
 
   let liveFeedConnected = false;
-  const drafts: AgentProposal[] = [];
+  const reviewed: AgentProposal[] = [];
+  const edgeByProposalId = new Map<string, EdgeScore>();
   // Keep the scanner read behind each kept proposal so the Edge Engine can be
   // composed over scanner truth (no re-derivation) after the debate resolves.
   const oppByProposalId = new Map<string, ScannerOpportunity>();
+  // Every specialist judges the same observation of a market in this scan.
+  const raw: ScannerOpportunity[] = [];
+  for (const symbol of symbols) {
+    if (!proposers.some(agent => agentProposesOn(agent, symbol))) continue;
+    const row = await scanSymbolTimeframe(symbol, timeframe).catch(() => null);
+    if (row) raw.push(row);
+  }
+  const observations = new Map((await reviewScannerOpportunities(raw)).map(row => [row.symbol, row]));
 
-  for (const agent of proposers) {
+  const missionRows = await db
+    .select()
+    .from(profitMissionsTable)
+    .where(and(eq(profitMissionsTable.id, missionId), eq(profitMissionsTable.userId, userId)))
+    .limit(1);
+  const missionRow = missionRows[0] ?? null;
+  const independent = missionRow?.executionMode === "paper";
+  if (independent) {
+    for (const opp of observations.values()) {
+      if (opp.dataSource === "LIVE_FEED" && opp.selectable) liveFeedConnected = true;
+      const proposalId = `${missionId}:TREND:${opp.symbol}:${scanRunTs}`;
+      const proposal = await scoutPaperMissionMarket(opp, proposalId);
+      proposal.riskObjection = assessRiskObjection(proposal);
+      if (proposal.riskObjection) {
+        proposal.status = "vetoed";
+        proposal.rejectionReason = proposal.riskObjection;
+      }
+      reviewed.push(proposal);
+      oppByProposalId.set(proposalId, opp);
+      edgeByProposalId.set(proposalId, computeEdgeScore(opportunityToEdgeInput(opp, proposal)));
+    }
+  }
+
+  for (const agent of independent ? [] : proposers) {
     const eligible = symbols.filter((sym) => agentProposesOn(agent, sym));
     if (eligible.length === 0) continue;
 
     // Scout each eligible symbol; keep the single best read for this agent.
-    let best: { opp: ScannerOpportunity; proposal: AgentProposal } | null = null;
+    let best: { opp: ScannerOpportunity; proposal: AgentProposal; edge: EdgeScore } | null = null;
     for (const sym of eligible) {
-      let opp: ScannerOpportunity | null = null;
-      try {
-        opp = await scanSymbolTimeframe(sym, timeframe);
-      } catch {
-        opp = null; // fail-open: a scanner error yields no proposal for this symbol
-      }
+      const opp = observations.get(sym);
       if (!opp) continue;
       if (ACTIONABLE_DATA_SOURCES.has(opp.dataSource) && opp.selectable) liveFeedConnected = true;
       const candidate = opportunityToProposal(
@@ -344,30 +391,28 @@ export async function runMissionScan(args: {
         `${missionId}:${agent.agentKey}:${scanRunTs}`,
         opp,
       );
-      if (
-        best === null ||
-        (candidate.direction !== "NONE" && best.proposal.direction === "NONE") ||
-        candidate.confidence > best.proposal.confidence
-      ) {
-        best = { opp, proposal: candidate };
+      const edge = computeEdgeScore(opportunityToEdgeInput(opp, candidate));
+      candidate.riskObjection = candidate.direction !== "NONE" && candidate.riskPlan.expectedR == null
+        ? "The current entry is outside the stop and target."
+        : assessRiskObjection(candidate);
+      candidate.status = candidate.direction === "NONE" ? "context_only" : candidate.riskObjection ? "vetoed" : "proposed";
+      candidate.rejectionReason = candidate.riskObjection;
+      const eligible = edge.actionable && candidate.status === "proposed";
+      const bestEligible = best?.edge.actionable && best.proposal.status === "proposed";
+      if (!best || (eligible !== bestEligible ? eligible :
+        edge.finalEdgeScore > best.edge.finalEdgeScore ||
+        (edge.finalEdgeScore === best.edge.finalEdgeScore && candidate.confidence > best.proposal.confidence))) {
+        best = { opp, proposal: candidate, edge };
       }
     }
     if (best) {
-      drafts.push(best.proposal);
+      reviewed.push(best.proposal);
       oppByProposalId.set(best.proposal.proposalId, best.opp);
+      edgeByProposalId.set(best.proposal.proposalId, best.edge);
     }
   }
 
-  // Pure Risk review + Execution Judge selection (selection only — no execution).
-  const { proposals: reviewed, selection } = reviewProposals(drafts);
-
   // ── Mission context for the router + impact (scoped read; honest math). ────
-  const missionRows = await db
-    .select()
-    .from(profitMissionsTable)
-    .where(and(eq(profitMissionsTable.id, missionId), eq(profitMissionsTable.userId, userId)))
-    .limit(1);
-  const missionRow = missionRows[0] ?? null;
   const nowMs = Date.now();
   const missionMath = missionRow
     ? computeMissionMath({
@@ -388,24 +433,12 @@ export async function runMissionScan(args: {
   // ── Edge Engine + position sizing per reviewed proposal (advisory). ───────
   // Edge can only LOWER standing (honest caps), never raise a setup over a
   // safety block; position sizing is a FIXED-FRACTION risk (never martingale).
-  const edgeByProposalId = new Map<string, EdgeScore>();
   const sizedRiskByProposalId = new Map<string, number | null>();
-  const candidates: RouterCandidate[] = [];
+  // Specialists reading the same instrument, timeframe and side share one
+  // market observation. Keep every proposal for attribution, rank the setup once.
+  const candidates = new Map<string, RouterCandidate>();
 
   for (const p of reviewed) {
-    const opp = oppByProposalId.get(p.proposalId);
-    const edge: EdgeScore = opp
-      ? computeEdgeScore(opportunityToEdgeInput(opp, p.direction))
-      : computeEdgeScore({
-          direction: p.direction,
-          components: {
-            directionConviction: p.confidence,
-            rewardToRisk: rewardToRiskScore(p.riskPlan.expectedR),
-          },
-          honesty: { feedStatus: "awaiting", spread: "unknown", timing: "unknown" },
-        });
-    edgeByProposalId.set(p.proposalId, edge);
-
     // Position sizing only when we have a real entry + protective stop.
     const entry = p.entryPlan.entryPrice;
     const stopLoss = p.riskPlan.stopLoss;
@@ -431,13 +464,16 @@ export async function runMissionScan(args: {
       riskAmount != null && expectedR != null && Number.isFinite(expectedR)
         ? Math.round(riskAmount * expectedR * 100) / 100
         : null;
-    candidates.push({
+    if (p.status === "vetoed") continue;
+    const key = [p.symbol, p.timeframe, p.direction].join("|");
+    if (candidates.has(key)) continue;
+    candidates.set(key, {
       proposalId: p.proposalId,
       agentKey: p.agentKey,
       symbol: p.symbol,
       timeframe: p.timeframe,
       direction: p.direction,
-      edge,
+      edge: edgeByProposalId.get(p.proposalId)!,
       expectedR,
       estimatedProfitContribution,
       riskAmount,
@@ -445,14 +481,21 @@ export async function runMissionScan(args: {
   }
 
   // ── Risk-adjusted opportunity queue (NOT raw confidence). "wait" if no A/B. ─
-  const queue: OpportunityQueue = routeOpportunities(candidates, {
+  const queue: OpportunityQueue = routeOpportunities([...candidates.values()], {
     remainingProfit: missionMath?.remainingProfit ?? 0,
     requiredDailyProfit: missionMath?.requiredDailyProfit ?? 0,
   });
 
   // ── Mission-impact preview for the selected best proposal (estimate only). ─
   let missionImpact: MissionImpact | null = null;
-  const selectedId = selection.selectedProposalId;
+  const selectedId = queue.best?.candidate.proposalId ?? null;
+  const chosen = reviewed.find(p => p.proposalId === selectedId);
+  const judgeReason = describeMissionSelection(queue, independent ? "Mission trend" : "Scanner");
+  if (chosen) {
+    chosen.status = "selected";
+    chosen.judgeDecision = "best";
+    chosen.selectionReason = judgeReason;
+  }
   if (selectedId && missionRow) {
     const selectedProposal = reviewed.find((p) => p.proposalId === selectedId) ?? null;
     const selRisk = sizedRiskByProposalId.get(selectedId) ?? null;
@@ -489,6 +532,7 @@ export async function runMissionScan(args: {
       dataSource: oppByProposalId.get(p.proposalId)?.dataSource ?? "AWAITING_FEED",
       riskAmount: sizedRiskByProposalId.get(p.proposalId) ?? p.riskPlan.riskAmount,
       expectedR: p.riskPlan.expectedR,
+      spreadShareOfMove: paperMissionSpreadShare(p),
       isSelected: p.proposalId === selectedId,
     })),
   });
@@ -542,9 +586,9 @@ export async function runMissionScan(args: {
 
   return {
     proposals: persisted,
-    selectedProposalId: selection.selectedProposalId,
-    judgeDecision: selection.decision,
-    judgeReason: selection.reason,
+    selectedProposalId: selectedId,
+    judgeDecision: chosen ? "best" : "no_trade",
+    judgeReason,
     liveFeedConnected,
     symbolsScanned: symbols.length,
     queue,

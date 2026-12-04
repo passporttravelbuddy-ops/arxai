@@ -38,6 +38,7 @@ import { requireUser } from "../lib/auth/middleware.js";
 import { computeAccountShell, type AccountShellResponse } from "./meAccountShell.js";
 import { getMyArming } from "../lib/live/liveArming.js";
 import { readPlatformSwitches } from "../lib/safety/platformSwitches.js";
+import { venueTradingVerdict } from "../lib/safety/tradingHalt.js";
 import {
   detectCurrentConnectedBridge,
   maskBridgeEvidenceForUser,
@@ -191,10 +192,13 @@ router.get("/me/account-mode", requireUser, async (req: Request, res) => {
       accountShell,
       arming,
       switches,
+      venue,
     ] = await Promise.all([
       computeAccountShell(userId),
       getMyArming(userId),
       readPlatformSwitches(),
+      // Why dispatch would refuse a new live order now (never seeds).
+      venueTradingVerdict({ userId, venue: "LIVE", ifMissing: "fail_closed" }),
     ]);
 
     // One read of the Phase B master switch (lib/safety/platformSwitches):
@@ -223,6 +227,7 @@ router.get("/me/account-mode", requireUser, async (req: Request, res) => {
         typeof accountShell.notes.needsReviewItems === "number"
           ? accountShell.notes.needsReviewItems > 0
           : accountShell.notes.needsReviewItems === true,
+      liveEntryHoldReason: venue.allowed ? null : venue.reasons.join(" "),
     });
     const currentAccountMode: PrecedenceMode = precedence.currentAccountMode;
     const cleanBlockedReason = precedence.cleanBlockedReason;

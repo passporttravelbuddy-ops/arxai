@@ -46,7 +46,7 @@ let investor: Row | null = null;
 
 const connectionsMod = await import("../../lib/brokerHub/connections.js");
 mock.module("../../lib/brokerHub/connections.js", {
-  namedExports: { ...connectionsMod, listUserConnections: async () => connections },
+  namedExports: { ...connectionsMod, getUserPrimaryConnection: async () => connections[0] ?? null },
 });
 const switchesMod = await import("../../lib/safety/platformSwitches.js");
 mock.module("../../lib/safety/platformSwitches.js", {

@@ -7,7 +7,7 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/com
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Radar, Play, Square, RefreshCw, Send, TrendingUp, TrendingDown, Sliders, Target, Layers, Wand2 } from "lucide-react";
+import { Radar, Play, Square, RefreshCw, Send, TrendingUp, TrendingDown, Sliders } from "lucide-react";
 import { Link } from "wouter";
 import { SetupQualityBadge } from "@/components/trading/SetupQualityBadge";
 import { EleanorSetupReason } from "@/components/scanner/EleanorSetupReason";
@@ -47,7 +47,7 @@ import { EleanorScalpReviewPanel } from "@/components/scanner/EleanorScalpReview
 import { safeJson } from "@/lib/api/safeJson";
 import { SCANNER_DEGRADED_MESSAGE } from "@/lib/scannerResilience";
 import { useScannerOpportunityClock } from "@/components/scanner/useScannerOpportunityClock";
-import { canUseScannerOpportunity } from "@/components/scanner/scannerMapFreshness";
+import { canUseScannerOpportunity, isScannerMapFresh } from "@/components/scanner/scannerMapFreshness";
 import { scannerFinalReadReasons, scannerResultActionChip, scannerResultCardClaims, scannerSetupReasonWithheld } from "@/components/scanner/scannerResultAction";
 import type { ScalpResult } from "@workspace/api-client-react";
 import {
@@ -73,16 +73,21 @@ type Opp = {
   entrySniperScore: number; riskRewardRatio: number;
   reasonForTrade: string; reasonToAvoid: string;
   rulesPassed: string[]; rulesFailed: string[];
+  /** Rules the server could not check (e.g. spread_acceptable with no MT5 quote of yours). */
+  rulesUnchecked?: string[];
+  /** The spread rule judged on YOUR MT5 quote (or why it was not). */
+  spreadCheck?: { status: "PASSED" | "FAILED" | "UNCHECKED"; venue: "YOUR_MT5" | "DATA_FEED" | null; costR: number | null; limit: number; reason: string };
   statusBadge: string;
   opportunity: { score: number; label: string };
   entry: number; stopLoss: number; takeProfit: number;
   generatedAt?: string;
   scanGeneratedAt?: string;
   dataStatus?: string;
+  disabledReason?: string | null;
   tradeable?: boolean;
   timingContext?: ScannerTimingContext;
   /** The server's fused final read; the card may only downgrade with it. */
-  finalRead?: { label?: string | null; reasons?: unknown } | null;
+  finalRead?: { label?: string | null; headline?: string; reasons?: unknown } | null;
 };
 
 // Mirrors the server's `MANUAL_SCAN_COOLDOWN_MS` (per-user manual-scan cooldown
@@ -123,6 +128,24 @@ const BADGE_COLORS: Record<string, string> = {
 // Plain-language labels for the scanner status badges. Raw UPPER_SNAKE
 // values must never reach normal users — they go in the data attribute
 // for tests/devtools only, and the visible chip uses these strings.
+/**
+ * The spread rule's verdict on the trader's own MT5 quote. A failure is
+ * already in reasonToAvoid; a pass or an unchecked rule is said here so a
+ * card never reads as if the spread had been checked when it was not.
+ */
+function ScannerSpreadLine({ o }: { o: Pick<Opp, "symbol" | "timeframe" | "spreadCheck" | "rulesUnchecked"> }) {
+  const check = o.spreadCheck;
+  const testId = `scanner-spread-${o.symbol}-${o.timeframe}`;
+  if (check?.status === "PASSED") {
+    return <div className="text-xs text-emerald-400" data-testid={testId}>Spread: {check.reason}.</div>;
+  }
+  if (check?.status === "UNCHECKED" || (!check && (o.rulesUnchecked ?? []).includes("spread_acceptable"))) {
+    const why = check?.reason.replace(/^not checked: /, "") ?? "no MT5 quote of yours was checked";
+    return <div className="text-xs text-amber-400" data-testid={testId}>Spread not checked: {why}.</div>;
+  }
+  return null;
+}
+
 const BADGE_LABELS: Record<string, string> = {
   HOT_SETUP: "Hot setup",
   WATCHLIST: "Watchlist",
@@ -235,7 +258,7 @@ export function scalpResultToSignal(r: ScalpResult) {
     // "M1", so the journal, attribution and review all recorded a timeframe the
     // setup was never evaluated on (Theme D1).
     timeframe: SCALP_TICKET_TIMEFRAME,
-    recommendedAction: r.direction ?? "BUY",
+    recommendedAction: r.direction ?? "WAIT",
     bias: r.direction ?? "NEUTRAL",
     score: r.qualityScore,
     confidenceScore: r.qualityScore,
@@ -257,19 +280,6 @@ export function scalpResultToSignal(r: ScalpResult) {
   };
 }
 
-/**
- * Simple-first scanner page. Four tabs:
- *  Focus    — selected market + Eleanor read + safety banners. Default tab.
- *  Results  — opportunity cards from the running scan.
- *  Symbols  — full SymbolExplorer with search + collapsible groups.
- *  Advanced — scan universe selector, scan engine controls, feed status,
- *             scanner universe symbol list (collapsible), recent commands.
- *
- * Nothing is removed — only reorganised. Universe controls / scanner
- * engine controls / feed config notes / recent commands all still live in
- * Advanced. The default Focus view stays calm: one selected-market card,
- * one Eleanor read, no chip walls.
- */
 // Parent scan polling/cooldowns do not change this subtree's inputs. Its own
 // queries, symbol subscriptions and shared Truth contexts still update normally.
 const StableScannerChart = memo(ScannerChartPanel);
@@ -279,15 +289,12 @@ const ScannerFocusPanels = memo(function ScannerFocusPanels({ symbol, onBuild }:
   return <div className="space-y-4">
     <MasterLiveAccessBanner />
     <HighImpactEventBanner />
-    <GlobalMarketHeatCard />
-    <SelectedMarketPanel />
-    <ScannerDataHealthPanel />
-    <EleanorScalpBasketPanel />
-    <EleanorScalpReviewPanel />
-    <EleanorScalpFocusCard symbol={symbol} onBuild={onBuild} />
-    <ScannerReadGate symbol={symbol} />
-    <TimingIntelligenceCard symbol={symbol} />
-    <EleanorMarketReadCard symbol={symbol} />
+    <PageTabs label="Market analysis" defaultTab="market" tabs={[
+      { id: "market", label: "Market read", content: <><SelectedMarketPanel /><EleanorMarketReadCard symbol={symbol} /></> },
+      { id: "timing", label: "Timing", content: <><ScannerReadGate symbol={symbol} /><TimingIntelligenceCard symbol={symbol} /></> },
+      { id: "heat", label: "Market heat", content: <GlobalMarketHeatCard /> },
+      { id: "scalp-focus", label: "Scalp focus", content: <EleanorScalpFocusCard symbol={symbol} onBuild={onBuild} /> },
+    ]} />
   </div>;
 });
 
@@ -354,10 +361,11 @@ export default function MarketScanner() {
   const [mapScanned, setMapScanned] = useState(false);
   const [tradeTarget, setTradeTarget] = useState<{ opp: Opp; side: "BUY" | "SELL" } | null>(null);
   const snapshotClock = useScannerOpportunityClock(opps, tradeTarget?.opp ?? null);
-  const tradeTargetUsable = !!tradeTarget && !err && canUseScannerOpportunity(tradeTarget.opp, snapshotClock) &&
-    opps.some((current) => current.symbol === tradeTarget.opp.symbol && current.timeframe === tradeTarget.opp.timeframe &&
+  const currentTradeRow = tradeTarget && !err && canUseScannerOpportunity(tradeTarget.opp, snapshotClock) ?
+    opps.find((current) => current.symbol === tradeTarget.opp.symbol && current.timeframe === tradeTarget.opp.timeframe &&
       canUseScannerOpportunity(current, snapshotClock) && current.recommendedAction === tradeTarget.opp.recommendedAction &&
-      current.entry === tradeTarget.opp.entry && current.stopLoss === tradeTarget.opp.stopLoss && current.takeProfit === tradeTarget.opp.takeProfit);
+      current.entry === tradeTarget.opp.entry && current.stopLoss === tradeTarget.opp.stopLoss && current.takeProfit === tradeTarget.opp.takeProfit) : undefined;
+  const tradeTargetUsable = !!currentTradeRow;
   useEffect(() => {
     if (tradeTarget && !tradeTargetUsable) setTradeTarget(null);
   }, [tradeTarget, tradeTargetUsable]);
@@ -458,7 +466,8 @@ export default function MarketScanner() {
     readController.current = controller;
     const [s, o] = await Promise.all([
       safeJson<NonNullable<typeof status>>("/api/market-scanner/status", { signal: controller.signal }),
-      safeJson<ScanEnvelope>("/api/market-scanner/opportunities?limit=40", { signal: controller.signal }),
+      // The API accepts 200 rows. A complete broad scan currently spans up to 168 pairs.
+      safeJson<ScanEnvelope>("/api/market-scanner/opportunities?limit=200", { signal: controller.signal }),
     ]);
     if (!mounted.current || requestVersion !== loadVersion.current || selection !== selectionVersion.current) return;
     readController.current = null;
@@ -661,7 +670,7 @@ export default function MarketScanner() {
 
   // Open the gated trade ticket pre-filled from a scalp result.
   const openScalpTrade = useCallback((r: ScalpResult) => {
-    setScalpTrade({ result: r, side: r.direction === "SELL" ? "SELL" : "BUY" });
+    if (r.direction === "BUY" || r.direction === "SELL") setScalpTrade({ result: r, side: r.direction });
   }, []);
 
   // Load a ranked/built pick onto the shared chart bus (canonicalised).
@@ -684,7 +693,12 @@ export default function MarketScanner() {
 
   const scalpBuilderTab = (
     <div className="space-y-4">
-      <EleanorScalpBuilder onBuild={openScalpTrade} />
+      <PageTabs label="Scalp tools" defaultTab="builder" tabs={[
+        { id: "builder", label: "Builder", content: <EleanorScalpBuilder onBuild={openScalpTrade} /> },
+        { id: "rankings", label: "Rankings", content: <EleanorScalpRanking onPick={handleScalpPick} onBuild={openScalpTrade} /> },
+        { id: "basket", label: "Basket", content: <EleanorScalpBasketPanel /> },
+        { id: "review", label: "Review", content: <EleanorScalpReviewPanel /> },
+      ]} />
     </div>
   );
 
@@ -755,7 +769,7 @@ export default function MarketScanner() {
                 <CardTitle className="text-base">{o.symbol} <span className="text-xs text-muted-foreground">{o.timeframe}</span></CardTitle>
               </CardHeader>
               <CardContent className="text-xs text-muted-foreground">
-                This setup needs a fresh, tradeable market read. Scan again to restore its direction, scores and trade actions.
+                {(!err && isScannerMapFresh(o.scanGeneratedAt, snapshotClock) && isScannerMapFresh(o.generatedAt, snapshotClock) && o.disabledReason) || "This setup needs a fresh, tradeable market read. Scan again to check its direction and entry conditions."}
               </CardContent>
             </Card>
           ) : (() => {
@@ -812,6 +826,12 @@ export default function MarketScanner() {
                 </CardDescription>
               </CardHeader>
               <CardContent className="text-xs space-y-2">
+                {o.finalRead && (
+                  <p data-testid={o.finalRead.label === "WAIT_FOR_CONFIRMATION" ? `scanner-wait-condition-${o.symbol}` : `scanner-next-action-${o.symbol}`}>
+                    <strong>Next action</strong>{" "}
+                    {o.finalRead.headline || scannerFinalReadReasons(o.finalRead)[0] || chip.text}
+                  </p>
+                )}
                 {(() => {
                   const c = cohesionMap.get(o.symbol);
                   const mult = c?.confidenceMultiplier ?? 1;
@@ -858,10 +878,11 @@ export default function MarketScanner() {
                 })()}
                 <div className="text-xs flex items-center justify-between gap-2">
                   <span><span className="text-muted-foreground">Setup:</span> {o.setupType}</span>
-                  <SetupQualityBadge symbol={o.symbol} side={o.recommendedAction === "SELL" ? "sell" : "buy"} />
+                  {!chip.withheld && (o.recommendedAction === "BUY" || o.recommendedAction === "SELL") && <SetupQualityBadge symbol={o.symbol} side={o.recommendedAction === "SELL" ? "sell" : "buy"} />}
                 </div>
-                <div className="text-xs text-muted-foreground italic">"{o.reasonForTrade}"</div>
+                {!chip.withheld && <div className="text-xs text-muted-foreground italic">"{o.reasonForTrade}"</div>}
                 {o.reasonToAvoid && <div className="text-xs text-rose-400">⚠ {o.reasonToAvoid}</div>}
+                <ScannerSpreadLine o={o} />
                 {chip.withheld ? (
                   // Eleanor's Setup Reason explains the raw BUY / SELL action. Under
                   // a withheld final read it would describe a buy or sell setup
@@ -871,7 +892,7 @@ export default function MarketScanner() {
                     data-testid={`scanner-final-read-note-${o.symbol}`}
                   >
                     <div>
-                      Setup reason not shown: the server's final read for this row is "{chip.text}".
+                      {chip.text}
                     </div>
                     {(() => {
                       const reasons = scannerFinalReadReasons(o.finalRead);
@@ -1035,16 +1056,15 @@ export default function MarketScanner() {
         </CardContent>
       </Card>
 
-      <EleanorScalpRanking onPick={handleScalpPick} onBuild={openScalpTrade} />
-
-      <BroadScanOpportunityMap
-        marketGroup={opportunityMapGroup(universe)}
-        selectedSymbol={symbolsTabActive}
-        onPick={handleSymbolPick}
-        onScanned={setMapScanned}
-      />
-
-      {resultsBlock}
+      <PageTabs label="Scan results" defaultTab="results" tabs={[
+        { id: "results", label: "Results", content: resultsBlock },
+        { id: "map", label: "Opportunity map", content: <BroadScanOpportunityMap
+          marketGroup={opportunityMapGroup(universe)}
+          selectedSymbol={symbolsTabActive}
+          onPick={handleSymbolPick}
+          onScanned={setMapScanned}
+        />, keepMounted: true },
+      ]} />
 
       {activeUniverse && activeUniverse.symbols.length > 0 && (
         <CollapsibleSection
@@ -1070,26 +1090,6 @@ export default function MarketScanner() {
         />
       )}
 
-      <CollapsibleSection
-        title="Recent scanner trades"
-        description="Lists MT5 demo orders sent from the scanner only."
-        storageKey="scanner.recentTrades"
-        testId="scanner-recent-trades"
-        defaultOpen
-      >
-        <RecentScannerTrades />
-      </CollapsibleSection>
-      <CollapsibleSection
-        title="Probability accuracy"
-        description="Reliability diagram and Brier score for the probabilities this scanner shows."
-        storageKey="scanner.calibration"
-        testId="scanner-calibration"
-        defaultOpen
-      >
-        <SectionErrorBoundary section="Probability accuracy">
-          <CalibrationReliabilityCard />
-        </SectionErrorBoundary>
-      </CollapsibleSection>
     </div>
   );
 
@@ -1102,8 +1102,7 @@ export default function MarketScanner() {
     {/* Keep the last result card clear of the fixed mobile bottom nav (h-14) and
         the floating Eleanor orb (bottom-20 right-4 on mobile); add the device
         safe-area inset so content is not hidden behind a home indicator. */}
-    <div className="mx-auto w-full max-w-[1200px] space-y-4 pt-1 sm:pt-2 pb-[calc(8rem+env(safe-area-inset-bottom))] md:pb-6">
-      <ScannerHeaderSummary />
+    <div className="scanner-workspace mx-auto w-full max-w-[1200px] space-y-4 pt-1 sm:pt-2 pb-[calc(8rem+env(safe-area-inset-bottom))] md:pb-6">
 
       {err && (
         <CompactAlert
@@ -1128,49 +1127,55 @@ export default function MarketScanner() {
       )}
 
       <PageTabs
-        storageKey="market-scanner"
-        defaultTab="broad-scan"
+        className="scanner-desk-tabs"
+        label="Chart workspace"
+        defaultTab="chart"
         variant="pill"
         tabs={[
-          { id: "focus",      label: "Focus",      icon: <Target className="h-3.5 w-3.5" />, content: <SectionErrorBoundary section="Focus">{focusTab}</SectionErrorBoundary> },
-          { id: "broad-scan", label: "Broad Scan", icon: <Radar className="h-3.5 w-3.5" />,  content: <SectionErrorBoundary section="Broad Scan">{broadScanTab}</SectionErrorBoundary> },
-          { id: "scalp-builder", label: "Scalp Builder", icon: <Wand2 className="h-3.5 w-3.5" />, content: <SectionErrorBoundary section="Scalp Builder">{scalpBuilderTab}</SectionErrorBoundary> },
-          { id: "symbols",    label: "Symbols",    icon: <Layers className="h-3.5 w-3.5" />, content: <SectionErrorBoundary section="Symbols">{symbolsTab}</SectionErrorBoundary> },
+          { id: "chart", label: "Chart", keepMounted: true, content: <SectionErrorBoundary section="Chart"><StableScannerChart compactWorkspace /></SectionErrorBoundary> },
+          { id: "symbols", label: "Symbols", content: <SectionErrorBoundary section="Symbols">{symbolsTab}</SectionErrorBoundary> },
+          { id: "broad-scan", label: "Scan", content: <SectionErrorBoundary section="Broad Scan">{broadScanTab}</SectionErrorBoundary> },
+          { id: "focus", label: "Analysis", content: <SectionErrorBoundary section="Focus">{focusTab}</SectionErrorBoundary> },
+          { id: "scalp-builder", label: "Scalp", content: <SectionErrorBoundary section="Scalp Builder">{scalpBuilderTab}</SectionErrorBoundary> },
+          { id: "health", label: "Health", content: <SectionErrorBoundary section="Trade Health">
+            <ScannerHeaderSummary waitRows={err ? [] : opps.filter(row => canUseScannerOpportunity(row, snapshotClock) && row.finalRead?.label === "WAIT_FOR_CONFIRMATION")} />
+            <PageTabs label="Health reports" tabs={[
+              { id: "trade-health", label: "Trade health", content: <TradeHealthPanel chartSymbol={chartSym} /> },
+              { id: "data-health", label: "Data health", content: <ScannerDataHealthPanel /> },
+            ]} />
+          </SectionErrorBoundary> },
+          { id: "activity", label: "Activity", content: <SectionErrorBoundary section="Scanner activity">
+            <PageTabs label="Scanner activity" tabs={[
+              { id: "trades", label: "Recent trades", content: <RecentScannerTrades /> },
+              { id: "accuracy", label: "Probability accuracy", content: <CalibrationReliabilityCard /> },
+            ]} />
+          </SectionErrorBoundary> },
         ]}
       />
 
-      <SectionErrorBoundary section="Chart">
-        <StableScannerChart />
-      </SectionErrorBoundary>
-
-      <SectionErrorBoundary section="Trade Health">
-        <TradeHealthPanel chartSymbol={chartSym} />
-      </SectionErrorBoundary>
-
-
-      {tradeTarget && tradeTargetUsable && (
+      {tradeTarget && currentTradeRow && (
         <SectionErrorBoundary section="Trade ticket">
         <ScannerTradeModal
           open={!!tradeTarget}
           onClose={() => setTradeTarget(null)}
           signal={{
-            symbol: tradeTarget.opp.symbol, timeframe: tradeTarget.opp.timeframe,
-            recommendedAction: tradeTarget.opp.recommendedAction, bias: tradeTarget.opp.bias,
-            confidenceScore: tradeTarget.opp.confidenceScore, riskScore: tradeTarget.opp.riskScore,
-            calibration: tradeTarget.opp.calibration ?? null,
-            entrySniperScore: tradeTarget.opp.entrySniperScore,
-            reasonForTrade: tradeTarget.opp.reasonForTrade, reasonToAvoid: tradeTarget.opp.reasonToAvoid,
-            setupType: tradeTarget.opp.setupType,
-            entry: tradeTarget.opp.entry, stopLoss: tradeTarget.opp.stopLoss, takeProfit: tradeTarget.opp.takeProfit,
-            statusBadge: tradeTarget.opp.statusBadge,
+            symbol: currentTradeRow.symbol, timeframe: currentTradeRow.timeframe,
+            recommendedAction: currentTradeRow.recommendedAction, bias: currentTradeRow.bias,
+            confidenceScore: currentTradeRow.confidenceScore, riskScore: currentTradeRow.riskScore,
+            calibration: currentTradeRow.calibration ?? null,
+            entrySniperScore: currentTradeRow.entrySniperScore,
+            reasonForTrade: currentTradeRow.reasonForTrade, reasonToAvoid: currentTradeRow.reasonToAvoid,
+            setupType: currentTradeRow.setupType,
+            entry: currentTradeRow.entry, stopLoss: currentTradeRow.stopLoss, takeProfit: currentTradeRow.takeProfit,
+            statusBadge: currentTradeRow.statusBadge,
           }}
           // The card withheld the raw action under the server's final read
           // ("No trade" / "Avoid for now"); the ticket's Summary shows the
           // same note instead of explaining a buy or sell setup. Display only:
           // the signal above (what an order records) is unchanged.
           setupReasonWithheld={scannerSetupReasonWithheld(
-            scannerResultActionChip(tradeTarget.opp.recommendedAction, tradeTarget.opp.finalRead?.label),
-            tradeTarget.opp.finalRead,
+            scannerResultActionChip(currentTradeRow.recommendedAction, currentTradeRow.finalRead?.label),
+            currentTradeRow.finalRead,
           )}
           defaultSide={tradeTarget.side}
         />

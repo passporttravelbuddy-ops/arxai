@@ -7,6 +7,7 @@
 // proposals are analysis artifacts; there is NO draft, approval-to-execute, or
 // order placement anywhere on this page. Every figure is a labelled estimate or
 // an honest empty state.
+import { PlanPayoff } from "@/components/PlanPayoff";
 import { useMemo, useState, type ReactElement, useCallback } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
@@ -626,6 +627,7 @@ export function FeasibilityPanel({
           <Metric label="Recommended profile" value={f.recommendedRiskProfile} />
           <Metric label="Mission type" value={f.missionType.replace(/_/g, " ")} />
         </div>
+        <p className="text-xs text-muted-foreground" data-testid="feasibility-score-basis">{FEASIBILITY_SCORE_BASIS}</p>
         {mismatch.mismatch && mismatch.explanation && (
           <CompactAlert
             tone="warning"
@@ -653,40 +655,56 @@ export function FeasibilityPanel({
   );
 }
 
+// ── Figure basis (roadmap 2026-12-02, A4) ───────────────────────────────────
+// What two figures are, so neither reads as a measured chance or a broker lock.
+// lib/domain profit-mission/feasibilityEngine.ts: feasibility = 100 x
+// exp(-required daily return / 3.5); risk = 100 - feasibility, plus fixed
+// additions for the profile, a small account and a short timeframe.
+export const FEASIBILITY_SCORE_BASIS =
+  "Feasibility and risk scores are fixed formulas: feasibility falls as the required daily return rises, and risk adds " +
+  "points for an aggressive profile, a small account and a short timeframe. They are not a measured chance of reaching the target.";
+// profitMilestones.ts: lockedProfit = max(0, realised profit).
+export const LOCKED_PROFIT_BASIS =
+  "Locked profit is the profit from closed mission trades, never below zero. It is not held aside: later trades can still lose it.";
+
 // ── Probability panel ────────────────────────────────────────────────────────
+// A chance of reaching the target is shown only when it is measured from graded
+// missions. Without them the panel says "Unmeasured" and keeps the two
+// arithmetic scenarios (reaching the target, the risk profile's drawdown).
 function ProbabilityPanel({ p }: { p: MissionProbabilityScore }) {
   const projectionOnly = p.planningProjectionOnly;
-  const suffix = projectionOnly ? " (planning projection only)" : " (est.)";
+  const measured = p.targetHitProbability != null;
+  const chance = (x: number | null) => (x == null ? "Unmeasured" : pct(x, 0));
   return (
     <Card data-testid="card-probability">
       <CardHeader>
         <CardTitle className="flex items-center gap-2">
-          <TrendingUp className="h-5 w-5" /> Probability &amp; risk
-          {projectionOnly ? " (planning projection)" : " (estimate)"}
+          <TrendingUp className="h-5 w-5" /> Chance of reaching the target
+          {measured ? " (measured)" : " (unmeasured)"}
         </CardTitle>
         <CardDescription>
-          Confidence: <span className="capitalize">{p.confidence}</span> · sample
-          size {p.sampleSize}
+          {measured
+            ? <>Measured on {p.sampleSize} graded missions · confidence <span className="capitalize">{p.confidence}</span></>
+            : <>Unmeasured · sample size {p.sampleSize}</>}
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-3">
         {projectionOnly && p.planningProjectionNote && (
           <CompactAlert
             tone="info"
-            title="Planning projection — not backtested"
+            title="No measured chance yet"
             description={p.planningProjectionNote}
             testId="alert-planning-projection"
           />
         )}
         <div className="grid grid-cols-3 gap-3">
-          <Metric label={`Target-hit${suffix}`} value={pct(p.targetHitProbability, 0)} testId="metric-target-hit" />
-          <Metric label={`Drawdown risk${suffix}`} value={pct(p.drawdownRisk, 0)} />
-          <Metric label={`Falls short${suffix}`} value={pct(p.failureProbability, 0)} />
+          <Metric label="Target-hit" value={chance(p.targetHitProbability)} testId="metric-target-hit" />
+          <Metric label="Drawdown risk" value={chance(p.drawdownRisk)} testId="metric-drawdown-risk" />
+          <Metric label="Falls short" value={chance(p.failureProbability)} testId="metric-falls-short" />
         </div>
-        <div className="grid grid-cols-3 gap-3">
-          <Scenario label="Best" v={p.projections.best} projectionOnly={projectionOnly} />
-          <Scenario label="Expected" v={p.projections.expected} projectionOnly={projectionOnly} />
-          <Scenario label="Worst" v={p.projections.worst} projectionOnly={projectionOnly} />
+        <div className="grid grid-cols-2 gap-3">
+          <Scenario label="At target" v={p.projections.best} />
+          <Scenario label="Drawdown scenario" v={p.projections.worst} />
         </div>
         {p.sampleSizeWarnings.length > 0 && (
           <ul className="space-y-1 text-xs text-muted-foreground" data-testid="list-sample-warnings">
@@ -696,7 +714,7 @@ function ProbabilityPanel({ p }: { p: MissionProbabilityScore }) {
           </ul>
         )}
         <p className="text-xs text-muted-foreground" data-testid="text-probability-caption">
-          Projected values · Planning-only · Not backtested · Not a promise of profit.
+          At target is your target amount. The drawdown scenario applies the selected risk profile&apos;s drawdown to the starting amount.
         </p>
         <p className="text-xs text-muted-foreground">{p.disclaimer}</p>
       </CardContent>
@@ -715,21 +733,20 @@ function Metric({ label, value, testId }: { label: string; value: string; testId
   );
 }
 
+// Both scenarios are arithmetic from the inputs whatever the sample size, so
+// they are always labelled planning projections, never estimates.
 function Scenario({
   label,
   v,
-  projectionOnly,
 }: {
   label: string;
   v: { endingValue: number; profit: number; returnPct: number };
-  projectionOnly?: boolean;
 }) {
   const positive = v.profit >= 0;
   return (
     <div className="rounded-md border border-border/50 p-2">
       <div className="text-xs text-muted-foreground">
-        {label}
-        {projectionOnly ? " (planning projection)" : " (est.)"}
+        {label} (planning projection)
       </div>
       <div className="text-base font-semibold">{money(v.endingValue)}</div>
       <div className={`text-xs ${positive ? "text-success" : "text-danger"}`}>
@@ -1043,7 +1060,10 @@ function MissionAgentDesk({ missionId }: { missionId: number }) {
 // ── A single proposal row (read-only analysis artifact) ──────────────────────
 export function ProposalRow({ p }: { p: MissionProposal }) {
   const dir = directionMeta(p.direction);
-  const levels = [p.entryPlan.entryPrice, p.riskPlan.stopLoss, p.riskPlan.takeProfit];
+  const buy = p.direction === "BUY";
+  const limit = buy ? p.entryPlan.entryZoneHigh : p.direction === "SELL" ? p.entryPlan.entryZoneLow : null;
+  const confirmation = p.entryPlan.confirmationClose;
+  const levels = [p.entryPlan.entryPrice, p.riskPlan.stopLoss, p.riskPlan.takeProfit, confirmation];
   const fmtLevel = (n: number | null | undefined) => formatMissionPrice(p.symbol, n, levels);
   const sMeta = PROPOSAL_STATUS_META[p.status] ?? {
     label: p.status,
@@ -1074,12 +1094,18 @@ export function ProposalRow({ p }: { p: MissionProposal }) {
           <div>{p.agentKey}</div>
         </div>
         <div>
-          <span className="text-muted-foreground">Confidence</span>
-          <div>{Math.round(p.confidence)}%</div>
+          <span className="text-muted-foreground">Setup score</span>
+          <div>{Math.round(p.confidence)} / 100</div>
         </div>
         <div>
           <span className="text-muted-foreground">Entry</span>
           <div>{fmtLevel(p.entryPlan.entryPrice)}</div>
+          {limit != null && (p.status === "selected" || p.status === "proposed") && (
+            <>
+              <div>{buy ? "Maximum buy ask" : "Minimum sell bid"} {fmtLevel(limit)}</div>
+              {confirmation != null && <div>{buy ? "Bid must stay above" : "Ask must stay below"} {fmtLevel(confirmation)}</div>}
+            </>
+          )}
         </div>
         <div>
           <span className="text-muted-foreground">Stop / Target</span>
@@ -1382,7 +1408,7 @@ export function ExposureSummary({ exposure }: { exposure: MissionExposureAggrega
 // Display-only. Composed server-side from REALISED CLOSED profit only (never
 // floating). The protection ladder can only tighten risk after milestones /
 // giveback; compounding never boosts during drawdown or after a single win.
-function ProtectionPanel({ protection }: { protection: MissionProtectionSnapshot }) {
+export function ProtectionPanel({ protection }: { protection: MissionProtectionSnapshot }) {
   const m = protection.milestone;
   const c = protection.compounding;
   return (
@@ -1406,6 +1432,7 @@ function ProtectionPanel({ protection }: { protection: MissionProtectionSnapshot
         <Metric label="Peak realised" value={money(m.peakRealisedProfit)} testId="metric-peak-realised" />
         <Metric label="Min setup tier" value={m.minSetupTier} testId="metric-min-tier" />
       </div>
+      <p className="text-xs text-muted-foreground" data-testid="locked-profit-basis">{LOCKED_PROFIT_BASIS}</p>
       {m.stopAndLock && (
         <CompactAlert
           tone="success"
@@ -1480,8 +1507,7 @@ function OpportunityQueuePanel({ queue }: { queue: OpportunityQueue }) {
           <ListOrdered className="h-4 w-4" /> Opportunity Queue
         </CardTitle>
         <CardDescription>
-          Setups ranked by risk-adjusted mission fit — not raw confidence. The
-          agents wait when nothing clears the bar.
+          Eligible setups rank by edge score. Reward-to-risk breaks ties.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-3">
@@ -1638,8 +1664,8 @@ function TradeDraftRow({ draft, missionId }: { draft: TradeDraft; missionId: num
           </div>
         </div>
         <div>
-          <span className="text-muted-foreground">Expected R</span>
-          <div>{draft.expectedR != null ? draft.expectedR.toFixed(2) : "—"}</div>
+          <span className="text-muted-foreground">Target / risk</span>
+          <PlanPayoff entry={draft.entryPrice} stop={draft.stopLoss} target={draft.takeProfit} direction={draft.direction} />
         </div>
       </div>
       {draft.reason && <p className="mt-2 text-xs text-muted-foreground">{draft.reason}</p>}
@@ -2144,13 +2170,12 @@ function MissionTestResultRow({ r }: { r: MissionTestResult }): ReactElement {
         </span>
       </div>
       <p className="text-sm text-muted-foreground">{r.headline}</p>
-      <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
-        <span>Trades: {m.totalTrades}</span>
-        <span>Win rate: {(m.winRate * 100).toFixed(1)}%</span>
+      {m.totalTrades > 0 && <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
+        <span>{m.winningTrades} wins / {m.totalTrades} scored trades</span>
         <span>{r.isVerified ? `Expectancy: ${m.expectancyR.toFixed(2)}R` : "R metrics: see evidence and coverage below"}</span>
         <span>Max DD: {m.maxDrawdownPct.toFixed(1)}%</span>
         <span>{r.evidence?.source === "generated_prices" ? "Gross P/L (price units)" : "Reported P/L (units and costs unverified)"}: {m.netProfitLoss.toFixed(2)}</span>
-      </div>
+      </div>}
       <div className="space-y-1 text-xs text-muted-foreground" data-testid={`test-evidence-notes-${r.id}`}>
         {r.notes.map((note, index) => <p key={index}>{note}</p>)}
       </div>

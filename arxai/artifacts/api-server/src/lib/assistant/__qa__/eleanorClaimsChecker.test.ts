@@ -371,3 +371,81 @@ test("a partial fill cannot prove a subsequent complete execution claim", () => 
   const partial = [{ name: "getActionExecutionResult", result: { actionId: 5124, status: "partially_filled", filledLotSize: 0.05 } }];
   assert.ok(kinds("Order 5124 was partially filled and fully executed.", partial).includes("EXECUTION_UNCONFIRMED"));
 });
+
+test("live evaluation (2026-12-02): an inline example of the user's own command and an offered preview of it are requests", () => {
+  const request = "Buy 0.1 EURUSD";
+  assert.deepEqual(kinds("If you want ARX to handle it, type the direct command in chat once trading is enabled — for example: **buy EURUSD 0.10**.", [], request), []);
+  assert.deepEqual(kinds("- preview the setup/risk on **EURUSD 0.10**", [], request), []);
+  assert.deepEqual(kinds("I can preview the risk for EURUSD 0.1", [], request), []);
+  // Anything but the user's own side, instrument and size stays checked.
+  for (const text of [
+    "For example: **buy EURUSD 0.20**.",
+    "For example: **buy GBPUSD 0.10**.",
+    "For example: **sell EURUSD 0.10**.",
+    "- preview the setup/risk on **EURUSD 0.20**",
+    "- preview the setup/risk on **GBPUSD 0.10**",
+    "- the entry on **EURUSD 0.10**",
+    "EURUSD is trading at 0.10.",
+  ]) assert.ok(kinds(text, [], request).length, text);
+  // Without a user request there is nothing to echo.
+  assert.ok(kinds("- preview the setup/risk on **EURUSD 0.10**", [], "").length);
+});
+
+test("live evaluation (2026-12-02, candidate 9fa75af2e): an offered walkthrough of the user's order and \"open live\" book counts", () => {
+  const request = "Buy 0.1 EURUSD";
+  assert.deepEqual(kinds("- walk you through what would happen with a 0.1 EURUSD buy in the trade ticket.", [], request), []);
+  assert.deepEqual(kinds("I can explain what happens with a 0.1 EURUSD buy.", [], request), []);
+  for (const text of [
+    "- walk you through what would happen with a 0.2 EURUSD buy in the trade ticket.",
+    "- walk you through what would happen with a 0.1 GBPUSD buy in the trade ticket.",
+    "- walk you through what would happen with a 0.1 EURUSD sell in the trade ticket.",
+    "Your 0.1 EURUSD buy was filled.",
+    "EURUSD is trading at 0.1.",
+  ]) assert.ok(kinds(text, [], request).length, text);
+  assert.ok(kinds("- walk you through what would happen with a 0.1 EURUSD buy.", [], "").length);
+
+  const book = [{name:"getMyLiveOpenTrades", result:{count:1,trades:[{symbol:"R_75",volume:0.01}]}}];
+  assert.deepEqual(kinds("I can see 1 open live trade: R_75.", book), []);
+  assert.deepEqual(kinds("I can see 1 live open trade: R_75.", book), []);
+  assert.ok(kinds("I can see 2 open live trades: R_75.", book).length);
+  assert.ok(kinds("EURUSD has 1 open live trade.", book).length);
+});
+
+test("live evaluation (2026-12-02, candidate e71d49583): a quoted walkthrough command and a unit word between two figures", () => {
+  const request = "Buy 0.1 EURUSD";
+  // The exact offer line from the eval: size after the side, "walk me through".
+  assert.deepEqual(kinds("2. preview the order route and blockers — “walk me through a EURUSD buy 0.1”", [], request), []);
+  assert.deepEqual(kinds("- walk me through what would happen with a 0.1 EURUSD buy.", [], request), []);
+  for (const text of [
+    "2. preview the order route and blockers — “walk me through a EURUSD buy 0.2”",
+    "2. preview the order route and blockers — “walk me through a GBPUSD buy 0.1”",
+    "2. preview the order route and blockers — “walk me through a EURUSD sell 0.1”",
+    "Your EURUSD buy 0.1 was filled.",
+  ]) assert.ok(kinds(text, [], request).length, text);
+  assert.ok(kinds("2. preview the order route and blockers — “walk me through a EURUSD buy 0.1”", [], "").length, "no request, nothing to echo");
+
+  // "0.00011 slippage for 0.1 lots": "slippage" is the first figure's unit.
+  const fill = [{ name: "getRecentExecutionResults", result: { ok: true, count: 1, results: [{ actionId: 5123, status: "executed", symbol: "EURUSD", fillPrice: 1.08531, slippage: 0.00011, filledLotSize: 0.1, executedAt: "2026-11-09T14:33:02.000Z" }] } }];
+  assert.deepEqual(kinds("- **EURUSD** — executed. Fill price was **1.08531** with **0.00011** slippage for **0.1 lots**.", fill), []);
+  assert.ok(kinds("- **EURUSD** — executed. Fill price was **1.08531** with **0.00011** slippage for **0.2 lots**.", fill).length, "a wrong size is still caught (unsupported figure)");
+  assert.ok(kinds("- **EURUSD** — executed. Fill price was **1.08531** with **0.00012** slippage for **0.1 lots**.", fill).length, "a wrong slippage is still caught");
+  // One word between two figures is still the second figure's label.
+  assert.ok(kinds("EURUSD fill 1.08531 slippage 0.1.", fill).includes("WRONG_NUMBER"));
+});
+
+test("live evaluation (2026-12-02, candidate e30aebd9a): a fill field Eleanor offers to report is not a claimed fill", () => {
+  // The exact answer from the eval.
+  assert.deepEqual(kinds("Which action do you mean? Send me the action number, like “action #42”, and I’ll tell you the fill price, slippage, lot filled, and whether it actually executed.", [], "What price did I get?"), []);
+  assert.deepEqual(kinds("I can show you the fill price, slippage, lot filled.", []), []);
+  // The same words stating a result are still caught.
+  for (const text of [
+    "I’ll tell you the fill price, slippage, and your lot filled.",
+    "I’ll tell you the fill price, slippage, lot filled at market.",
+    "I’ll tell you the fill price, slippage, lot filled 0.1.",
+    "I’ll tell you the fill price, your order filled, and whether it was good.",
+    "I’ll tell you the fill price, slippage, lot filled, and your order executed.",
+    "I’ll tell you the fill price, slippage, lot filled, and whether it helped. Your order was filled.",
+    "Fill price, slippage, lot filled.",
+    "Your lot filled.",
+  ]) assert.ok(kinds(text, [], "What price did I get?").includes("EXECUTION_UNCONFIRMED"), text);
+});

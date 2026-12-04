@@ -12,12 +12,14 @@ globalThis.require = createRequire(import.meta.url);
 const artifactDir = path.dirname(fileURLToPath(import.meta.url));
 
 async function buildAll() {
-  const distDir = path.resolve(artifactDir, "dist");
+  const shadowStudy = process.argv.includes("--ati-shadow-study");
+  const registeredFleet = process.argv.includes("--ati-registered-fleet");
+  const distDir = path.resolve(artifactDir, registeredFleet ? "dist/ati-registered-fleet" : shadowStudy ? "dist/ati-shadow-study" : "dist");
   await rm(distDir, { recursive: true, force: true });
 
   await esbuild({
     define: { __ARX_BUILD_IDENTITY__: JSON.stringify(captureBuildIdentity(artifactDir)) },
-    entryPoints: [path.resolve(artifactDir, "src/index.ts")],
+    entryPoints: [path.resolve(artifactDir, registeredFleet ? "scripts/run-ati-registered-fleet.ts" : shadowStudy ? "scripts/run-ati-observed-shadow.ts" : "src/index.ts")],
     platform: "node",
     bundle: true,
     format: "esm",
@@ -120,6 +122,8 @@ globalThis.__dirname = __bannerPath.dirname(globalThis.__filename);
     `,
     },
   });
+
+  if (shadowStudy || registeredFleet) return;
 
   // The structural forecast fits its model in a worker thread loaded from
   // dist/structuralFitWorker.mjs. It was never emitted, so every forecast that

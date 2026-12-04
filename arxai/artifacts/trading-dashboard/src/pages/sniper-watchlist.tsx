@@ -41,7 +41,13 @@ type Coverage = {
   evaluatedCount?: number;
   /** Per check: how many evaluated trades had no score / input for it. */
   signalGaps?: SignalGaps;
+  /** What the scores are (server text): rules, not measured predictions. */
+  scoreBasis?: string;
 };
+
+/** Shown when an older server sends no scoreBasis. */
+export const SNIPER_SCORE_BASIS_FALLBACK =
+  "These scores are rules over each trade's own numbers. ARX has no graded record that they predict the next move; use them as prompts to look, not as predictions.";
 
 const SIGNAL_LABELS: Array<[keyof SignalGaps, string]> = [
   ["closeUrgency", "close urgency"],
@@ -153,6 +159,7 @@ export default function SniperWatchlistPage() {
       setCoverage({
         scannedVenues: b.scannedVenues, scannedCount: b.scannedCount, notScanned: b.notScanned ?? null,
         unresolvedCount: b.unresolvedCount, evaluatedCount: b.evaluatedCount, signalGaps: b.signalGaps,
+        scoreBasis: b.scoreBasis,
       });
     } catch (e) {
       setErr(String((e as Error).message ?? e));
@@ -191,6 +198,7 @@ export default function SniperWatchlistPage() {
         return (
           <div className="space-y-1 text-xs" data-testid="watchlist-coverage">
             <p className="text-zinc-400">{cov.scanned}</p>
+            <p className="text-zinc-500" data-testid="watchlist-score-basis">{coverage?.scoreBasis ?? SNIPER_SCORE_BASIS_FALLBACK}</p>
             {cov.gap && <p className="flex items-center gap-1 text-amber-300" data-testid="watchlist-coverage-gap"><AlertTriangle className="h-3 w-3" /> {cov.gap}</p>}
             {evaluation.notes.length > 0 && (
               <div className="space-y-0.5 text-amber-300" data-testid="watchlist-coverage-evaluation">

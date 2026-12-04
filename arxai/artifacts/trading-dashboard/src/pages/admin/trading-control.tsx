@@ -196,7 +196,7 @@ export default function AdminTradingControlPage() {
   }
 
   async function killSwitch(engage: boolean) {
-    const reason = window.prompt(engage ? "Reason for engaging emergency kill switch?" : "Reason for releasing emergency kill switch?", "");
+    const reason = window.prompt(engage ? "Reason for engaging emergency kill switch?" : "Reason for releasing emergency kill switch? (This also disarms live execution; re-arm it to resume live dispatch.)", "");
     if (!reason || reason.trim().length < 4) return;
     setBusy(true);
     await api(engage ? "/api/admin/trading/emergency-kill" : "/api/admin/trading/reset-kill",
@@ -359,7 +359,7 @@ export default function AdminTradingControlPage() {
             : emergencyView === "released" && coreView === "released"
               ? "Both install-wide stops read as released. "
               : "Whether new orders are refused is unknown until both stops can be read. "}
-          The Release button above releases only the platform emergency stop; the safety-core kill switch is released on the Emergency page.
+          The Release button above releases only the platform emergency stop, and also disarms live execution (re-arm it to resume live dispatch); the safety-core kill switch is released on the Emergency page.
         </p>
       </section>
 

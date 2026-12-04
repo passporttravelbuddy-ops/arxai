@@ -48,6 +48,7 @@ import { isCalendarProviderEnabled } from "../news/economicCalendarProvider.js";
 import type { EconomicEvent } from "../news/calendar/economicEvents.js";
 import { isSupported, normalizeSymbol, resolveCanonicalSymbol } from "../instruments/index.js";
 import { getCache } from "../cache/cacheAdapter.js";
+import type { DirectionEdge } from "../edge/directionEdge.js";
 
 // Namespace + TTL are intentionally hard-coded so the cache shape stays
 // predictable even after a Redis adapter is swapped in.
@@ -224,9 +225,17 @@ export interface SelectedMarketResult {
    * data-sufficiency verdict (the scanner row's) withholds direction.
    */
   readWithheldReason: string | null;
+  /**
+   * Whether the shown BUY or SELL bias is a trade idea or a watch idea
+   * (roadmap A1): the scanner's graded record for this market, the same rule
+   * the scanner row applies. status "no_call" whenever no bias is shown.
+   */
+  directionEdge: DirectionEdge;
   generatedAt: string;
   cacheHit: boolean;
 }
+
+const NO_CALL_EDGE: DirectionEdge = { status: "no_call", actionable: false, reason: null, probability: null, n: 0, breakEven: null, source: "none" };
 
 export interface SelectedMarketUnavailable {
   ok: false;
@@ -854,6 +863,7 @@ async function buildSelectedMarketSnapshot(
       levelsWithheld: true,
       levelsWithheldReason: null,
       readWithheldReason: "No closed candles from the market data feed yet, so there is no read to show.",
+      directionEdge: NO_CALL_EDGE,
       generatedAt: new Date().toISOString(),
       cacheHit: false,
     };
@@ -898,9 +908,16 @@ async function buildSelectedMarketSnapshot(
     riskRewardRatio: levelsShown ? a.riskRewardRatio : 0,
     riskWarnings: news.blockTrading ? [news.reason] : [],
   };
+  const directionEdge = readShown && (highlights.bias === "BUY" || highlights.bias === "SELL")
+    ? a.directionEdge
+    : NO_CALL_EDGE;
   const explanation = readWithheldReason === null
     ? buildExplanation(a, news.blockTrading, news.reason, volatility)
     : withheldExplanation(readWithheldReason, news.reason);
+  // A bias without a measured edge is a watch idea: say so first.
+  if (directionEdge.reason && !explanation.cautions.includes(directionEdge.reason)) {
+    explanation.cautions.unshift(directionEdge.reason);
+  }
   const result: SelectedMarketResult = {
     ok: true,
     symbolRaw,
@@ -919,6 +936,7 @@ async function buildSelectedMarketSnapshot(
     levelsWithheld: !levelsShown,
     levelsWithheldReason: !readShown ? readWithheldReason : staleness.stale ? staleness.reason : null,
     readWithheldReason,
+    directionEdge,
     generatedAt: new Date(builtAtMs).toISOString(),
     cacheHit: false,
   };

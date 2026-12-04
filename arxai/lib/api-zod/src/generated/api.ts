@@ -188,9 +188,22 @@ export const ListProfitMissionsResponseItem = zod
       ),
     probability: zod
       .object({
-        targetHitProbability: zod.number().describe("0–100 estimate."),
-        drawdownRisk: zod.number().describe("0–100 estimate."),
-        failureProbability: zod.number().describe("0–100 estimate."),
+        targetHitProbability: zod
+          .number()
+          .nullable()
+          .describe(
+            "0–100 measured share of comparable graded missions that reached their target; null when unmeasured.",
+          ),
+        drawdownRisk: zod
+          .number()
+          .nullable()
+          .describe(
+            "0–100 measured share of comparable graded missions that drew down; null when unmeasured.",
+          ),
+        failureProbability: zod
+          .number()
+          .nullable()
+          .describe("100 − targetHitProbability; null when unmeasured."),
         projections: zod.object({
           best: zod
             .object({
@@ -217,6 +230,10 @@ export const ListProfitMissionsResponseItem = zod
             })
             .describe(
               "One labelled scenario estimate (best \/ expected \/ worst).",
+            )
+            .nullable()
+            .describe(
+              "Always null; an expected ending needs measured ending values.",
             ),
           worst: zod
             .object({
@@ -247,7 +264,7 @@ export const ListProfitMissionsResponseItem = zod
         disclaimer: zod.string(),
       })
       .describe(
-        "Advisory probability \/ risk read. Every value is a labelled ESTIMATE; `sampleSize` is 0 in Phase 1 so a sample-size warning is always present and `planningProjectionOnly` is true (forward math, not backtested).\n",
+        "Chance of reaching the target, shown only when measured from graded missions. `sampleSize` is 0 in Phase 1 and no graded outcomes exist, so every chance is null (unmeasured) and `planningProjectionOnly` is true. The best and worst scenarios are arithmetic from the inputs.\n",
       ),
     createdAt: zod.string().describe("ISO 8601."),
     updatedAt: zod.string().describe("ISO 8601."),
@@ -512,9 +529,22 @@ export const GetProfitMissionResponse = zod
       ),
     probability: zod
       .object({
-        targetHitProbability: zod.number().describe("0–100 estimate."),
-        drawdownRisk: zod.number().describe("0–100 estimate."),
-        failureProbability: zod.number().describe("0–100 estimate."),
+        targetHitProbability: zod
+          .number()
+          .nullable()
+          .describe(
+            "0–100 measured share of comparable graded missions that reached their target; null when unmeasured.",
+          ),
+        drawdownRisk: zod
+          .number()
+          .nullable()
+          .describe(
+            "0–100 measured share of comparable graded missions that drew down; null when unmeasured.",
+          ),
+        failureProbability: zod
+          .number()
+          .nullable()
+          .describe("100 − targetHitProbability; null when unmeasured."),
         projections: zod.object({
           best: zod
             .object({
@@ -541,6 +571,10 @@ export const GetProfitMissionResponse = zod
             })
             .describe(
               "One labelled scenario estimate (best \/ expected \/ worst).",
+            )
+            .nullable()
+            .describe(
+              "Always null; an expected ending needs measured ending values.",
             ),
           worst: zod
             .object({
@@ -571,7 +605,7 @@ export const GetProfitMissionResponse = zod
         disclaimer: zod.string(),
       })
       .describe(
-        "Advisory probability \/ risk read. Every value is a labelled ESTIMATE; `sampleSize` is 0 in Phase 1 so a sample-size warning is always present and `planningProjectionOnly` is true (forward math, not backtested).\n",
+        "Chance of reaching the target, shown only when measured from graded missions. `sampleSize` is 0 in Phase 1 and no graded outcomes exist, so every chance is null (unmeasured) and `planningProjectionOnly` is true. The best and worst scenarios are arithmetic from the inputs.\n",
       ),
     createdAt: zod.string().describe("ISO 8601."),
     updatedAt: zod.string().describe("ISO 8601."),
@@ -712,9 +746,22 @@ export const GetProfitMissionPulseResponse = zod
       ),
     probability: zod
       .object({
-        targetHitProbability: zod.number().describe("0–100 estimate."),
-        drawdownRisk: zod.number().describe("0–100 estimate."),
-        failureProbability: zod.number().describe("0–100 estimate."),
+        targetHitProbability: zod
+          .number()
+          .nullable()
+          .describe(
+            "0–100 measured share of comparable graded missions that reached their target; null when unmeasured.",
+          ),
+        drawdownRisk: zod
+          .number()
+          .nullable()
+          .describe(
+            "0–100 measured share of comparable graded missions that drew down; null when unmeasured.",
+          ),
+        failureProbability: zod
+          .number()
+          .nullable()
+          .describe("100 − targetHitProbability; null when unmeasured."),
         projections: zod.object({
           best: zod
             .object({
@@ -741,6 +788,10 @@ export const GetProfitMissionPulseResponse = zod
             })
             .describe(
               "One labelled scenario estimate (best \/ expected \/ worst).",
+            )
+            .nullable()
+            .describe(
+              "Always null; an expected ending needs measured ending values.",
             ),
           worst: zod
             .object({
@@ -771,7 +822,7 @@ export const GetProfitMissionPulseResponse = zod
         disclaimer: zod.string(),
       })
       .describe(
-        "Advisory probability \/ risk read. Every value is a labelled ESTIMATE; `sampleSize` is 0 in Phase 1 so a sample-size warning is always present and `planningProjectionOnly` is true (forward math, not backtested).\n",
+        "Chance of reaching the target, shown only when measured from graded missions. `sampleSize` is 0 in Phase 1 and no graded outcomes exist, so every chance is null (unmeasured) and `planningProjectionOnly` is true. The best and worst scenarios are arithmetic from the inputs.\n",
       ),
     risk: zod
       .object({
@@ -1195,9 +1246,22 @@ export const PauseProfitMissionResponse = zod
       ),
     probability: zod
       .object({
-        targetHitProbability: zod.number().describe("0–100 estimate."),
-        drawdownRisk: zod.number().describe("0–100 estimate."),
-        failureProbability: zod.number().describe("0–100 estimate."),
+        targetHitProbability: zod
+          .number()
+          .nullable()
+          .describe(
+            "0–100 measured share of comparable graded missions that reached their target; null when unmeasured.",
+          ),
+        drawdownRisk: zod
+          .number()
+          .nullable()
+          .describe(
+            "0–100 measured share of comparable graded missions that drew down; null when unmeasured.",
+          ),
+        failureProbability: zod
+          .number()
+          .nullable()
+          .describe("100 − targetHitProbability; null when unmeasured."),
         projections: zod.object({
           best: zod
             .object({
@@ -1224,6 +1288,10 @@ export const PauseProfitMissionResponse = zod
             })
             .describe(
               "One labelled scenario estimate (best \/ expected \/ worst).",
+            )
+            .nullable()
+            .describe(
+              "Always null; an expected ending needs measured ending values.",
             ),
           worst: zod
             .object({
@@ -1254,7 +1322,7 @@ export const PauseProfitMissionResponse = zod
         disclaimer: zod.string(),
       })
       .describe(
-        "Advisory probability \/ risk read. Every value is a labelled ESTIMATE; `sampleSize` is 0 in Phase 1 so a sample-size warning is always present and `planningProjectionOnly` is true (forward math, not backtested).\n",
+        "Chance of reaching the target, shown only when measured from graded missions. `sampleSize` is 0 in Phase 1 and no graded outcomes exist, so every chance is null (unmeasured) and `planningProjectionOnly` is true. The best and worst scenarios are arithmetic from the inputs.\n",
       ),
     createdAt: zod.string().describe("ISO 8601."),
     updatedAt: zod.string().describe("ISO 8601."),
@@ -1453,9 +1521,22 @@ export const ResumeProfitMissionResponse = zod
       ),
     probability: zod
       .object({
-        targetHitProbability: zod.number().describe("0–100 estimate."),
-        drawdownRisk: zod.number().describe("0–100 estimate."),
-        failureProbability: zod.number().describe("0–100 estimate."),
+        targetHitProbability: zod
+          .number()
+          .nullable()
+          .describe(
+            "0–100 measured share of comparable graded missions that reached their target; null when unmeasured.",
+          ),
+        drawdownRisk: zod
+          .number()
+          .nullable()
+          .describe(
+            "0–100 measured share of comparable graded missions that drew down; null when unmeasured.",
+          ),
+        failureProbability: zod
+          .number()
+          .nullable()
+          .describe("100 − targetHitProbability; null when unmeasured."),
         projections: zod.object({
           best: zod
             .object({
@@ -1482,6 +1563,10 @@ export const ResumeProfitMissionResponse = zod
             })
             .describe(
               "One labelled scenario estimate (best \/ expected \/ worst).",
+            )
+            .nullable()
+            .describe(
+              "Always null; an expected ending needs measured ending values.",
             ),
           worst: zod
             .object({
@@ -1512,7 +1597,7 @@ export const ResumeProfitMissionResponse = zod
         disclaimer: zod.string(),
       })
       .describe(
-        "Advisory probability \/ risk read. Every value is a labelled ESTIMATE; `sampleSize` is 0 in Phase 1 so a sample-size warning is always present and `planningProjectionOnly` is true (forward math, not backtested).\n",
+        "Chance of reaching the target, shown only when measured from graded missions. `sampleSize` is 0 in Phase 1 and no graded outcomes exist, so every chance is null (unmeasured) and `planningProjectionOnly` is true. The best and worst scenarios are arithmetic from the inputs.\n",
       ),
     createdAt: zod.string().describe("ISO 8601."),
     updatedAt: zod.string().describe("ISO 8601."),
@@ -1711,9 +1796,22 @@ export const CancelProfitMissionResponse = zod
       ),
     probability: zod
       .object({
-        targetHitProbability: zod.number().describe("0–100 estimate."),
-        drawdownRisk: zod.number().describe("0–100 estimate."),
-        failureProbability: zod.number().describe("0–100 estimate."),
+        targetHitProbability: zod
+          .number()
+          .nullable()
+          .describe(
+            "0–100 measured share of comparable graded missions that reached their target; null when unmeasured.",
+          ),
+        drawdownRisk: zod
+          .number()
+          .nullable()
+          .describe(
+            "0–100 measured share of comparable graded missions that drew down; null when unmeasured.",
+          ),
+        failureProbability: zod
+          .number()
+          .nullable()
+          .describe("100 − targetHitProbability; null when unmeasured."),
         projections: zod.object({
           best: zod
             .object({
@@ -1740,6 +1838,10 @@ export const CancelProfitMissionResponse = zod
             })
             .describe(
               "One labelled scenario estimate (best \/ expected \/ worst).",
+            )
+            .nullable()
+            .describe(
+              "Always null; an expected ending needs measured ending values.",
             ),
           worst: zod
             .object({
@@ -1770,7 +1872,7 @@ export const CancelProfitMissionResponse = zod
         disclaimer: zod.string(),
       })
       .describe(
-        "Advisory probability \/ risk read. Every value is a labelled ESTIMATE; `sampleSize` is 0 in Phase 1 so a sample-size warning is always present and `planningProjectionOnly` is true (forward math, not backtested).\n",
+        "Chance of reaching the target, shown only when measured from graded missions. `sampleSize` is 0 in Phase 1 and no graded outcomes exist, so every chance is null (unmeasured) and `planningProjectionOnly` is true. The best and worst scenarios are arithmetic from the inputs.\n",
       ),
     createdAt: zod.string().describe("ISO 8601."),
     updatedAt: zod.string().describe("ISO 8601."),
@@ -1967,9 +2069,22 @@ export const UpdateProfitMissionSettingsResponse = zod
       ),
     probability: zod
       .object({
-        targetHitProbability: zod.number().describe("0–100 estimate."),
-        drawdownRisk: zod.number().describe("0–100 estimate."),
-        failureProbability: zod.number().describe("0–100 estimate."),
+        targetHitProbability: zod
+          .number()
+          .nullable()
+          .describe(
+            "0–100 measured share of comparable graded missions that reached their target; null when unmeasured.",
+          ),
+        drawdownRisk: zod
+          .number()
+          .nullable()
+          .describe(
+            "0–100 measured share of comparable graded missions that drew down; null when unmeasured.",
+          ),
+        failureProbability: zod
+          .number()
+          .nullable()
+          .describe("100 − targetHitProbability; null when unmeasured."),
         projections: zod.object({
           best: zod
             .object({
@@ -1996,6 +2111,10 @@ export const UpdateProfitMissionSettingsResponse = zod
             })
             .describe(
               "One labelled scenario estimate (best \/ expected \/ worst).",
+            )
+            .nullable()
+            .describe(
+              "Always null; an expected ending needs measured ending values.",
             ),
           worst: zod
             .object({
@@ -2026,7 +2145,7 @@ export const UpdateProfitMissionSettingsResponse = zod
         disclaimer: zod.string(),
       })
       .describe(
-        "Advisory probability \/ risk read. Every value is a labelled ESTIMATE; `sampleSize` is 0 in Phase 1 so a sample-size warning is always present and `planningProjectionOnly` is true (forward math, not backtested).\n",
+        "Chance of reaching the target, shown only when measured from graded missions. `sampleSize` is 0 in Phase 1 and no graded outcomes exist, so every chance is null (unmeasured) and `planningProjectionOnly` is true. The best and worst scenarios are arithmetic from the inputs.\n",
       ),
     createdAt: zod.string().describe("ISO 8601."),
     updatedAt: zod.string().describe("ISO 8601."),
@@ -2191,6 +2310,12 @@ export const ListMissionProposalsResponseItem = zod
       entryPrice: zod.number().nullable(),
       entryZoneLow: zod.number().nullable(),
       entryZoneHigh: zod.number().nullable(),
+      confirmationClose: zod
+        .number()
+        .optional()
+        .describe(
+          "Prior candle close that the bid must exceed on a buy or the ask must stay below on a sell at entry.",
+        ),
     }),
     riskPlan: zod.object({
       stopLoss: zod.number().nullable(),
@@ -2359,6 +2484,12 @@ export const RunMissionScanResponse = zod
             entryPrice: zod.number().nullable(),
             entryZoneLow: zod.number().nullable(),
             entryZoneHigh: zod.number().nullable(),
+            confirmationClose: zod
+              .number()
+              .optional()
+              .describe(
+                "Prior candle close that the bid must exceed on a buy or the ask must stay below on a sell at entry.",
+              ),
           }),
           riskPlan: zod.object({
             stopLoss: zod.number().nullable(),
@@ -3338,9 +3469,22 @@ export const EmergencyStopProfitMissionResponse = zod
       ),
     probability: zod
       .object({
-        targetHitProbability: zod.number().describe("0–100 estimate."),
-        drawdownRisk: zod.number().describe("0–100 estimate."),
-        failureProbability: zod.number().describe("0–100 estimate."),
+        targetHitProbability: zod
+          .number()
+          .nullable()
+          .describe(
+            "0–100 measured share of comparable graded missions that reached their target; null when unmeasured.",
+          ),
+        drawdownRisk: zod
+          .number()
+          .nullable()
+          .describe(
+            "0–100 measured share of comparable graded missions that drew down; null when unmeasured.",
+          ),
+        failureProbability: zod
+          .number()
+          .nullable()
+          .describe("100 − targetHitProbability; null when unmeasured."),
         projections: zod.object({
           best: zod
             .object({
@@ -3367,6 +3511,10 @@ export const EmergencyStopProfitMissionResponse = zod
             })
             .describe(
               "One labelled scenario estimate (best \/ expected \/ worst).",
+            )
+            .nullable()
+            .describe(
+              "Always null; an expected ending needs measured ending values.",
             ),
           worst: zod
             .object({
@@ -3397,7 +3545,7 @@ export const EmergencyStopProfitMissionResponse = zod
         disclaimer: zod.string(),
       })
       .describe(
-        "Advisory probability \/ risk read. Every value is a labelled ESTIMATE; `sampleSize` is 0 in Phase 1 so a sample-size warning is always present and `planningProjectionOnly` is true (forward math, not backtested).\n",
+        "Chance of reaching the target, shown only when measured from graded missions. `sampleSize` is 0 in Phase 1 and no graded outcomes exist, so every chance is null (unmeasured) and `planningProjectionOnly` is true. The best and worst scenarios are arithmetic from the inputs.\n",
       ),
     createdAt: zod.string().describe("ISO 8601."),
     updatedAt: zod.string().describe("ISO 8601."),
@@ -4527,9 +4675,35 @@ export const GetStrategiesResponseItem = zod.object({
   id: zod.number(),
   name: zod.string(),
   description: zod.string(),
-  enabled: zod.boolean(),
-  winRate: zod.number(),
-  totalSignals: zod.number(),
+  enabled: zod
+    .boolean()
+    .describe(
+      "Stored setting. The scanner and Eleanor do not read it (they evaluate every family); Bot Control lists only enabled strategies.",
+    ),
+  winRate: zod
+    .number()
+    .nullable()
+    .describe(
+      "Measured hit rate (%) of this family's graded calls, pooled over markets and timeframes; null when not measured.",
+    ),
+  totalSignals: zod
+    .number()
+    .nullable()
+    .describe(
+      "Number of graded calls behind winRate; null when there is no fit.",
+    ),
+  edgeDetected: zod
+    .boolean()
+    .nullable()
+    .describe(
+      "Whether the calibration fit found a measured edge; null when not measured.",
+    ),
+  measurementSource: zod
+    .string()
+    .nullable()
+    .describe(
+      "Where the graded calls came from (for example historical_replay); null when not measured.",
+    ),
   parameters: zod.record(zod.string(), zod.unknown()).optional(),
 });
 export const GetStrategiesResponse = zod.array(GetStrategiesResponseItem);
@@ -4547,9 +4721,35 @@ export const UpdateStrategyResponse = zod.object({
   id: zod.number(),
   name: zod.string(),
   description: zod.string(),
-  enabled: zod.boolean(),
-  winRate: zod.number(),
-  totalSignals: zod.number(),
+  enabled: zod
+    .boolean()
+    .describe(
+      "Stored setting. The scanner and Eleanor do not read it (they evaluate every family); Bot Control lists only enabled strategies.",
+    ),
+  winRate: zod
+    .number()
+    .nullable()
+    .describe(
+      "Measured hit rate (%) of this family's graded calls, pooled over markets and timeframes; null when not measured.",
+    ),
+  totalSignals: zod
+    .number()
+    .nullable()
+    .describe(
+      "Number of graded calls behind winRate; null when there is no fit.",
+    ),
+  edgeDetected: zod
+    .boolean()
+    .nullable()
+    .describe(
+      "Whether the calibration fit found a measured edge; null when not measured.",
+    ),
+  measurementSource: zod
+    .string()
+    .nullable()
+    .describe(
+      "Where the graded calls came from (for example historical_replay); null when not measured.",
+    ),
   parameters: zod.record(zod.string(), zod.unknown()).optional(),
 });
 
@@ -4564,9 +4764,35 @@ export const ResetStrategiesResponseItem = zod.object({
   id: zod.number(),
   name: zod.string(),
   description: zod.string(),
-  enabled: zod.boolean(),
-  winRate: zod.number(),
-  totalSignals: zod.number(),
+  enabled: zod
+    .boolean()
+    .describe(
+      "Stored setting. The scanner and Eleanor do not read it (they evaluate every family); Bot Control lists only enabled strategies.",
+    ),
+  winRate: zod
+    .number()
+    .nullable()
+    .describe(
+      "Measured hit rate (%) of this family's graded calls, pooled over markets and timeframes; null when not measured.",
+    ),
+  totalSignals: zod
+    .number()
+    .nullable()
+    .describe(
+      "Number of graded calls behind winRate; null when there is no fit.",
+    ),
+  edgeDetected: zod
+    .boolean()
+    .nullable()
+    .describe(
+      "Whether the calibration fit found a measured edge; null when not measured.",
+    ),
+  measurementSource: zod
+    .string()
+    .nullable()
+    .describe(
+      "Where the graded calls came from (for example historical_replay); null when not measured.",
+    ),
   parameters: zod.record(zod.string(), zod.unknown()).optional(),
 });
 export const ResetStrategiesResponse = zod.array(ResetStrategiesResponseItem);
@@ -5931,6 +6157,12 @@ export const GetChartCandlesResponse = zod.object({
       .describe(
         "What lastTickTime is: the producer's own tick time, or the time this server received the tick (never proof the tick is current).\n",
       ),
+    lastTickPrice: zod
+      .number()
+      .nullish()
+      .describe(
+        "The price of the tick at lastTickTime on the bars' own basis, set only with lastTickTimeBasis producer_tick and only when that tick is provably no older than the newest bar's close; null otherwise.\n",
+      ),
   }),
   truthResult: zod
     .union([
@@ -6375,6 +6607,12 @@ export const GetChartFeedStatusResponse = zod.object({
     .describe(
       "What lastTickTime is: the producer's own tick time, or the time this server received the tick (never proof the tick is current).\n",
     ),
+  lastTickPrice: zod
+    .number()
+    .nullish()
+    .describe(
+      "The price of the tick at lastTickTime on the bars' own basis, set only with lastTickTimeBasis producer_tick and only when that tick is provably no older than the newest bar's close; null otherwise.\n",
+    ),
 });
 
 /**
@@ -6785,6 +7023,12 @@ export const GetMeChartIntelligenceResponse = zod.object({
           .describe(
             "What lastTickTime is: the producer's own tick time, or the time this server received the tick (never proof the tick is current).\n",
           ),
+        lastTickPrice: zod
+          .number()
+          .nullish()
+          .describe(
+            "The price of the tick at lastTickTime on the bars' own basis, set only with lastTickTimeBasis producer_tick and only when that tick is provably no older than the newest bar's close; null otherwise.\n",
+          ),
       }),
       currentCandle: zod.union([
         zod
@@ -7125,6 +7369,12 @@ export const GetMeChartIntelligenceResponse = zod.object({
             .number()
             .nullable()
             .describe("Mean high-low across analyzed bars"),
+          nextMomentumRangeAbove: zod
+            .number()
+            .optional()
+            .describe(
+              "Next candle range must exceed this price distance to satisfy the chart momentum rule",
+            ),
           atr: zod
             .number()
             .nullable()
@@ -8308,13 +8558,13 @@ export const GetMeMarketTruthResponse = zod.object({
       .string()
       .nullish()
       .describe(
-        "Observation time bound to this price; null when a forming close has no provider price-bound tick timestamp.",
+        "The time this exact price was observed — the producer tick's own time (producer_tick) or a closed candle's close time; null for a forming close, which carries no clock.",
       ),
     priceBasis: zod
-      .enum(["forming_candle_close", "closed_candle_close"])
+      .enum(["producer_tick", "forming_candle_close", "closed_candle_close"])
       .nullish()
       .describe(
-        "The source observation represented by price, separate from the last closed candle and latest feed tick.",
+        "The source observation represented by price — the producer's latest tick (only when it is provably no older than the newest bar's close), a forming candle's close, or a closed candle's close. Separate from the last closed candle and latest feed tick fields.",
       ),
     lastCandleAt: zod.string().nullable(),
     lastTickAt: zod.string().nullable(),
@@ -10678,6 +10928,9 @@ export const PostMarketNewsIntelligenceResponse = zod.object({
       source: zod.string(),
       url: zod.union([zod.string(), zod.null()]),
       publishedAt: zod.string(),
+      observedAt: zod.string().optional(),
+      timeBasis: zod.enum(["publication", "provider_first_seen"]).optional(),
+      verification: zod.enum(["headline_only"]).optional(),
     }),
   ),
   affectedCurrencies: zod.array(zod.string()),
@@ -14789,6 +15042,36 @@ export const RunBrainAnalysisResponse = zod.object({
   macroDetails: zod.record(zod.string(), zod.unknown()).optional(),
   sessionDetails: zod.record(zod.string(), zod.unknown()).optional(),
   newsDetails: zod.record(zod.string(), zod.unknown()).optional(),
+  directionEdge: zod
+    .object({
+      status: zod.enum([
+        "no_call",
+        "simulated",
+        "unmeasured",
+        "no_edge",
+        "no_plan",
+        "below_breakeven",
+        "measured_edge",
+      ]),
+      actionable: zod.boolean().describe("True only for measured_edge."),
+      reason: zod
+        .string()
+        .nullable()
+        .describe("Plain-English sentence; null when actionable or no call."),
+      probability: zod
+        .number()
+        .nullable()
+        .describe("Measured probability (0-1) behind the verdict."),
+      n: zod.number().describe("Graded calls behind the verdict."),
+      breakEven: zod
+        .number()
+        .nullable()
+        .describe("Win rate this plan needs to break even."),
+      source: zod.string().describe("Where N came from (the fit's source)"),
+    })
+    .describe(
+      "Whether a BUY or SELL call is a trade idea or a watch idea. A call is a trade idea only when its engine's graded outcome record shows a measured probability, a score that beat the base rate out of sample, and a win rate above the plan's break-even after the spread. Display only: the raw call is unchanged.",
+    ),
 });
 
 /**
@@ -15312,6 +15595,12 @@ export const GetRiskEventsResponse = zod.object({
       createdAt: zod.string().nullish(),
     }),
   ),
+  scope: zod
+    .enum(["all_users", "own_and_platform"])
+    .describe(
+      "all_users for operators; otherwise the caller's own locks plus platform safety events.",
+    ),
+  scopeNote: zod.string(),
 });
 
 /**

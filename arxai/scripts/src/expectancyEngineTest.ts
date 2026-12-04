@@ -270,6 +270,7 @@ export async function run(): Promise<CiTestResultLike> {
         dataSource: "LIVE_FEED",
         executionEnvironment: "LIVE_FEED",
         generatedAt: "2026-08-20T00:00:00.000Z",
+        directionEdge: { status: "no_call", actionable: false, reason: null, probability: null, n: 0, breakEven: null, source: "none" },
         ...over,
       };
     }

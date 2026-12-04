@@ -41,21 +41,12 @@ export function getMockPrice(symbol: string, atMs: number): number {
   return candles[0]?.close ?? 1;
 }
 
-/**
- * The stop or target a simulator-priced order's mark crossed, which
- * markToMarket settles it at (the order's own level), else null.
- */
-export function simulatorExitLevel(
-  o: { direction: string; stopLoss: number; takeProfit?: number | null },
-  px: number,
-): { level: number; hit: "SL" | "TP" } | null {
-  const tp = o.takeProfit ?? null;
-  if (o.direction === "BUY") {
-    if (px <= o.stopLoss) return { level: o.stopLoss, hit: "SL" };
-    if (tp != null && px >= tp) return { level: tp, hit: "TP" };
-  } else {
-    if (px >= o.stopLoss) return { level: o.stopLoss, hit: "SL" };
-    if (tp != null && px <= tp) return { level: tp, hit: "TP" };
-  }
-  return null;
+export { crossedPaperLevel, paperExitQuote } from "./paperLevels.js";
+
+/** An opening bracket must allow the fill and the price at which it could already exit. */
+export function validPaperOpenBracket(
+  side: "BUY" | "SELL", stop: number, target: number, fill: number, exit: number,
+): boolean {
+  return side === "BUY" ? stop < Math.min(fill, exit) && target > Math.max(fill, exit)
+    : target < Math.min(fill, exit) && stop > Math.max(fill, exit);
 }

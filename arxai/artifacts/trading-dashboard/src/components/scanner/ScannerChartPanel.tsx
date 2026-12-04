@@ -133,7 +133,7 @@ function toOverlayTf(tf: string): OverlayTf | null {
 function toAnnotationTf(tf: string): ChartAnnotationCreateRequestTimeframe | null { return toOverlayTf(tf); }
 
 // ── Smart Chart Layers (Task #197) — per-layer visibility toggles, persisted
-//    across sessions. Defaults: everything visible. Keyed globally (not
+//    across sessions. Level readings use the chart margin. Each group can be hidden. Keyed globally (not
 //    per-symbol) so a trader's preference follows them between instruments.
 type SmartLayerGroup =
   | "structure"
@@ -151,6 +151,24 @@ const SMART_LAYER_TOGGLES: { id: SmartLayerGroup; label: string }[] = [
   { id: "execution_cost", label: "Execution cost" },
   { id: "trade_health", label: "Health" },
 ];
+
+const readingGroups = [
+  { id: "structure", label: "Support and resistance" }, { id: "signal_zones", label: "Setup zones" },
+  { id: "targets", label: "Proposed stop and targets" }, { id: "execution_cost", label: "Estimated trading costs" },
+] as const;
+
+function readingTag(layer: SmartChartLayer): string {
+  if (layer.group === "structure") {
+    const [level, state] = layer.label.split(" — ");
+    const status: Record<string, string> = {
+      "broken, and price has come back to retest it": "retested", "fresh (not yet tested)": "fresh",
+      "a possible trap zone": "possible trap", invalidated: "invalid",
+    };
+    return state ? `${level === "Resistance" ? "R" : "S"} · ${status[state] ?? state}` : layer.label;
+  }
+  return ({ "Expected fill range": "Est. fill", "Break-even (after cost)": "Break-even", "Stop loss": "Setup stop",
+    "Late — do not chase": "Late zone" } as Record<string, string>)[layer.label] ?? layer.label;
+}
 
 const LAYER_TOGGLE_KEY = "arx.smartChart.layerToggles.v1";
 
@@ -953,6 +971,8 @@ export function ScannerChartPanel({ compactWorkspace = false }: { compactWorkspa
       sourceDataNote: hi.sourceDataNote ?? null,
     });
   }, [smartData, candles.length, symbol, handshakeNowMs]);
+  const readings = smartLayers.filter(l => !l.reserved && readingGroups.some(g => g.id === l.group)
+    && (l.kind === "line" ? Number.isFinite(l.price) : l.kind === "zone" && Number.isFinite(l.priceFrom) && Number.isFinite(l.priceTo)));
   const reservedLayers = useMemo(() => smartLayers.filter((l) => l.reserved), [smartLayers]);
   // The overlay handshake badge must defer to a neutral "unavailable" label
   // while the smart-layer query is degraded (errored / refetch-failed). React
@@ -1566,7 +1586,7 @@ export function ScannerChartPanel({ compactWorkspace = false }: { compactWorkspa
     }
     smartLayerLinesRef.current = [];
 
-    const add = (price: number | null | undefined, color: string, title: string, dashed: boolean) => {
+    const add = (price: number | null | undefined, color: string, title: string, dashed: boolean, reading?: { tag: string; to?: number; touchTimes?: number[] }) => {
       if (price == null || !Number.isFinite(price) || price <= 0) return;
       smartLayerLinesRef.current.push(
         series.createPriceLine({
@@ -1575,6 +1595,7 @@ export function ScannerChartPanel({ compactWorkspace = false }: { compactWorkspa
           lineWidth: 1,
           lineStyle: dashed ? LineStyle.Dashed : LineStyle.Solid,
           axisLabelVisible: false,
+          ...(reading ? { levelReading: reading } : {}),
           title,
         }),
       );
@@ -1585,12 +1606,22 @@ export function ScannerChartPanel({ compactWorkspace = false }: { compactWorkspa
       if (l.group === "news") continue; // news is time-based → drawn as markers
       if (!layerToggles[l.group as SmartLayerGroup]) continue;
       const color = smartLayerColor(l.severity);
-      const dashed = l.kind === "zone" || l.group === "signal_zones";
-      if (l.kind === "zone") {
-        add(l.priceFrom, color, l.label, dashed);
-        add(l.priceTo, color, l.label, dashed);
+      if (readingGroups.some(g => g.id === l.group)) {
+        if (l.kind === "line" && l.price != null) {
+          const price = l.price;
+          // A structural level can be a cluster of swings. Mark a measured crossing
+          // of the quoted price, without claiming to know the originating pivot.
+          const touchTimes = l.group === "structure" ? originalResponse?.candles
+            .filter(bar => bar.isComplete && !bar.isForming && bar.low <= price && price <= bar.high)
+            .map(bar => Date.parse(bar.openTime) / 1000).filter(Number.isFinite) : undefined;
+          add(price, color, "", false, { tag: readingTag(l), touchTimes });
+        }
+        if (l.kind === "zone" && l.priceFrom != null && l.priceTo != null) add(l.priceFrom, color, "", false, { tag: readingTag(l), to: l.priceTo });
       } else if (l.kind === "line") {
-        add(l.price, color, l.label, dashed);
+        add(l.price, color, l.label, false);
+      } else if (l.kind === "zone") {
+        add(l.priceFrom, color, l.label, true);
+        add(l.priceTo, color, l.label, true);
       }
     }
 
@@ -1603,7 +1634,7 @@ export function ScannerChartPanel({ compactWorkspace = false }: { compactWorkspa
         add(l.price, smartLayerColor(l.severity), l.label, true);
       }
     }
-  }, [smartLayers, tradeHealthOverlays, layerToggles, chartEpoch, chartContext]);
+  }, [smartLayers, tradeHealthOverlays, layerToggles, chartEpoch, chartContext, originalResponse]);
 
   // ── Economic event markers — events are time-based, so they are drawn as
   //    time-positioned markers on the candle series (not price lines). Events
@@ -2314,6 +2345,23 @@ export function ScannerChartPanel({ compactWorkspace = false }: { compactWorkspa
               onPointerUp: () => { if (longPressRef.current) window.clearTimeout(longPressRef.current); longPressRef.current = null; },
               onPointerMove: () => { if (longPressRef.current) window.clearTimeout(longPressRef.current); longPressRef.current = null; },
           }}
+          chartReadings={readings.length > 0 && <details data-testid="scanner-price-readings" className="border-t border-border px-3 text-xs">
+            <summary className="cursor-pointer py-2 font-medium">Chart readings <span className="ml-1 text-muted-foreground">· {readings.length} levels</span></summary>
+            <p className="mb-2 text-muted-foreground">A dot marks the latest visible closed candle whose price range crossed the level. A hollow diamond marks a price reference.</p>
+            {overlayDegraded && <p className="mb-2 text-amber-300">Showing the last readings received. The latest refresh failed.</p>}
+            {readingGroups.map(group => {
+              const rows = readings.filter(level => level.group === group.id);
+              return rows.length > 0 && <section key={group.id} className="mb-2">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border py-1">
+                  <strong>{group.label}</strong>
+                  <label className="inline-flex items-center gap-1.5"><input type="checkbox" aria-label={`Show ${group.label.toLowerCase()} tags`} checked={layerToggles[group.id]} onChange={() => toggleLayer(group.id)} /> Show on chart</label>
+                </div>
+                <ul>{rows.map(level => <li key={level.id} className="flex items-baseline justify-between gap-3 py-1">
+                  <span>{level.label}</span><span className="shrink-0 font-mono tabular-nums">{level.kind === "zone" ? `${fmt(level.priceFrom!)} – ${fmt(level.priceTo!)}` : fmt(level.price!)}</span>
+                </li>)}</ul>
+              </section>;
+            })}
+          </details>}
           canvasOverlay={<>
               {menu && (
                 <ChartCommandMenu

@@ -11,29 +11,29 @@
 // (pickup evidence → LIVE_UNKNOWN at TTL, reservation held).
 
 import { db as defaultDb, arxLiveCommandsTable } from "@workspace/db";
-import { and, eq, inArray, isNull, or } from "drizzle-orm";
+import { and, eq, inArray, isNull } from "drizzle-orm";
 import { appendExecutionEvidence } from "../live/executionEvidence.js";
 import { logger } from "../logger.js";
-import { listBridgeV2CommandsForEa, type BridgeV2EaCommand } from "./egress.js";
+import { listBridgeV2CommandsForEa, loadBridgeV2ConfigForEa, type BridgeV2EaCommand } from "./egress.js";
 
 export interface BridgeV2ClaimDeps {
   list: typeof listBridgeV2CommandsForEa;
-  claim: (args: { userId: number; bridgeConnectionId: number | null; commandIds: string[]; now: Date }) => Promise<{ id: number; commandId: string }[]>;
+  executionAllowed: (userId: number, bridgeConnectionId: number) => Promise<boolean>;
+  claim: (args: { userId: number; bridgeConnectionId: number; commandIds: string[]; now: Date }) => Promise<{ id: number; commandId: string }[]>;
   recordPickup: (row: { id: number; commandId: string }, bridgeConnectionId: number | null, now: Date) => Promise<void>;
 }
 
 const defaultDeps: BridgeV2ClaimDeps = {
   list: listBridgeV2CommandsForEa,
+  executionAllowed: async (userId, bridgeConnectionId) =>
+    (await loadBridgeV2ConfigForEa(userId, bridgeConnectionId)).executionAllowed,
   claim: async ({ userId, bridgeConnectionId, commandIds, now }) =>
     defaultDb.update(arxLiveCommandsTable).set({ pickedByEaAt: now }).where(and(
       inArray(arxLiveCommandsTable.commandId, commandIds),
       eq(arxLiveCommandsTable.userId, userId),
       eq(arxLiveCommandsTable.status, "SENT_TO_MT5_LIVE"),
       isNull(arxLiveCommandsTable.pickedByEaAt),
-      bridgeConnectionId == null ? undefined : or(
-        eq(arxLiveCommandsTable.bridgeConnectionId, bridgeConnectionId),
-        isNull(arxLiveCommandsTable.bridgeConnectionId),
-      ),
+      eq(arxLiveCommandsTable.bridgeConnectionId, bridgeConnectionId),
     )).returning({ id: arxLiveCommandsTable.id, commandId: arxLiveCommandsTable.commandId }),
   recordPickup: async (row, bridgeConnectionId, now) => appendExecutionEvidence({
     commandRowId: row.id, source: "ea", eventType: "EA_PICKED_UP", occurredAt: now,
@@ -41,13 +41,23 @@ const defaultDeps: BridgeV2ClaimDeps = {
   }),
 };
 
-/** Project, then claim; serve only the rows this poll won. */
+/**
+ * Project, then claim; serve only the rows this poll won.
+ *
+ * The account must be LIVE at pickup, as on live-commands-poll. Nothing is
+ * claimed while execution is off for this bridge: the kernel would refuse the
+ * command, and a claim would already have taken it from every other transport.
+ */
 export async function claimBridgeV2CommandsForEa(
   userId: number,
   bridgeConnectionId: number | null,
+  bridgeAccountType: string | null | undefined,
   nowMs: number = Date.now(),
   deps: BridgeV2ClaimDeps = defaultDeps,
 ): Promise<BridgeV2EaCommand[]> {
+  const account = (bridgeAccountType ?? "").toLowerCase();
+  if (bridgeConnectionId == null || (account !== "live" && account !== "real")) return [];
+  if (!(await deps.executionAllowed(userId, bridgeConnectionId))) return [];
   const projected = await deps.list(userId, bridgeConnectionId, nowMs);
   if (projected.length === 0) return [];
   const now = new Date(nowMs);

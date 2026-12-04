@@ -157,11 +157,13 @@ router.get("/admin/fundbook/trade-allocations", requireUser, async (req, res) =>
       .select({
         userId: tradePoolAllocationsTable.userId,
         brokerTicket: tradePoolAllocationsTable.brokerTicket,
+        brokerPositionId: tradePoolAllocationsTable.brokerPositionId,
       })
       .from(tradePoolAllocationsTable);
-    const seen = new Set(existing.map((e) => `${e.userId}:${e.brokerTicket}`));
+    // An unlinked allocation covers its ticket; a linked one, its own position row.
+    const seen = new Set(existing.map((e) => `${e.userId}:${e.brokerTicket}:${e.brokerPositionId ?? ""}`));
     const toInsert = openPositions
-      .filter((p) => !seen.has(`${p.userId}:${p.brokerTicket}`))
+      .filter((p) => !seen.has(`${p.userId}:${p.brokerTicket}:`) && !seen.has(`${p.userId}:${p.brokerTicket}:${p.id}`))
       .map((p) => ({
         userId: p.userId,
         brokerTicket: p.brokerTicket,

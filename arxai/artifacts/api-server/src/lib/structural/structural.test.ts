@@ -1,11 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { fitStructuralModel, forecastStructural, makeEpisodes, chronologicalPartitions,
-  structuralFeatures, observeStructure, validateBars, hazardsToMass, reallocateEarly, probabilities,
+  specialistIds, specialistFeatures, structuralFeatures, observeStructure, validateBars, hazardsToMass, reallocateEarly, probabilities,
   prebreakCandidate, softmax, evaluateForecast, performanceBrake, calibrationBins, predictHead, predictMass,
-  fitWindowCount, MIN_FIT_WINDOWS, FORECAST_HORIZONS, forecastHorizon, walkForwardAccuracy, calibrate, gradeForecast, independentForecasts, analogTrajectories, regradeAgainstBaseline,
+  fitWindowCount, MIN_FIT_WINDOWS, FIT_WINDOW_BARS, fitWindowCapacity, sessionShortfall, unbrokenRunLengths, favoredScenario, forecastRoutes, estimatePrice, scoreClosePath, scoreForecastRoute, FORECAST_HORIZONS, forecastHorizon, walkForwardAccuracy, calibrate, gradeForecast, independentForecasts, analogTrajectories, regradeAgainstBaseline, seasonalBandAt,
   type StructuralBar, type Mass, type DataOrigin, type StructuralModel } from "@workspace/domain/structural";
-import { StructuralForecastService, ForecastRefusal, MIN_FIT_BARS, type StoredForecast, type ForecastRepository } from "./service.js";
+import { StructuralForecastService, ForecastRefusal, MIN_FIT_BARS, FORECAST_HISTORY_BARS, type StoredForecast, type ForecastRepository } from "./service.js";
 import type { CandleHistoryResult } from "../data/candleHistoryService.js";
 
 export function fixture(n = 5000, step = 60_000): StructuralBar[] {
@@ -52,6 +52,9 @@ test("history adapter retains training depth, current corrections and source iso
   const feed = assembleForecastFeed("V75", history, current, asOf);
   assert.equal(feed.ready, true); assert.equal(feed.bars.length, 5000);
   assert.equal(feed.bars.at(-1)!.high, current.candles.at(-1)!.high);
+  const missingLiveFeed = assembleForecastFeed("V75", history, { ...current, candles: [], source: null, quality: "unavailable", aiUsable: false }, asOf);
+  assert.equal(missingLiveFeed.ready, false);
+  assert.equal(missingLiveFeed.reason, "LIVE_CHART_UNAVAILABLE");
   assert.equal(assembleForecastFeed("V75", history, { ...current, source: "mt5_broker" }, asOf).ready, false);
   assert.equal(assembleForecastFeed("V75", history, { ...current, aiUsable: false }, asOf).ready, false);
 });
@@ -159,6 +162,16 @@ test("evaluation waits for closed horizons and preserves original issued probabi
   assert.equal(JSON.stringify(f), before);
   assert.throws(() => evaluateForecast(f, future.slice(1), f.asOf + 3_600_000), /GAP/);
 });
+test("a later gap cannot erase earlier fully observed forecast horizons", () => {
+  const f = forecastStructural(model(), bars.slice(4680, 4800), origin);
+  const future = bars.slice(4800, 4860);
+  const now = f.asOf + 60 * 60_000;
+  const expected = evaluateForecast(f, future.slice(0, 15), now);
+  assert.deepEqual(evaluateForecast(f, [...future.slice(0, 15), ...future.slice(16)], now), expected);
+  const duplicate = [...future.slice(0, 15), future[14]!, ...future.slice(15)];
+  assert.deepEqual(evaluateForecast(f, duplicate, now).map(s => s.horizon), [1, 3, 5]);
+  assert.throws(() => evaluateForecast(f, [{ ...future[0]!, closeTime: f.asOf + 300_000 }], now));
+});
 test("brake ignores future/current outcomes and stays quarantined", () => {
   const rows = Array.from({ length: 30 }, (_, i) => ({ asOf: i * 60_000, completedAt: i * 60_000 + 300_000, brier: 1, baselineBrier: .2 }));
   assert.equal(performanceBrake(false, rows, 120_000), false);
@@ -261,6 +274,102 @@ test("a refusal states a stable code and what the feed looked like", async () =>
   assert.equal(holed.bars[100]!.openTime - holed.bars[99]!.openTime, 51 * 60_000);
 });
 
+/** Bars in runs of the given lengths, `gap` missing bars between runs, on the bar grid. */
+function runsHistory(step: number, runs: number[], gap: number): StructuralBar[] {
+  const total = runs.reduce((a, b) => a + b, 0), prices = fixture(total, step), times: number[] = [];
+  let t = Date.UTC(2026, 0, 5);
+  for (const run of runs) { for (let k = 0; k < run; k++) { times.push(t); t += step; } t += gap * step; }
+  return prices.map((b, i) => ({ ...b, openTime: times[i]!, closeTime: times[i]! + step }));
+}
+/** A market that closes between sessions: whole sessions of `session` bars, the
+ * newest `newest` bars in so far, `total` bars in all (the oldest cut by the start). */
+function sessionHistory(step: number, session: number, gap: number, newest: number, total = FORECAST_HISTORY_BARS): StructuralBar[] {
+  const whole = Math.floor((total - newest) / session), oldest = total - newest - whole * session;
+  return runsHistory(step, [...(oldest ? [oldest] : []), ...Array<number>(whole).fill(session), newest], gap);
+}
+function sessionService(feedBars: StructuralBar[], newest: number, now = feedBars.at(-1)!.closeTime + 1000) {
+  const counter = { fits: 0 };
+  const service = new StructuralForecastService({ repository: memory(), now: () => now,
+    readFeed: async () => ({ bars: feedBars, origin: { ...origin, kind: "BROKER_HISTORY" }, ready: true, reason: null,
+      diagnostics: { historySource: "deriv_public", historyBars: feedBars.length, chartSource: "deriv_public", chartQuality: "clean",
+        chartAiUsable: true, closedBars: newest, barsBeforeLastGap: feedBars.length - newest, lastCloseAgeSeconds: null } }),
+    fit: () => { counter.fits++; return structuredClone(model()); } });
+  return { service, counter };
+}
+const refusedWith = (code: string, check: (detail: ForecastRefusal["detail"]) => void = () => {}) => (error: unknown) => {
+  assert.ok(error instanceof ForecastRefusal, String(error)); assert.equal(error.code, code); check(error.detail); return true;
+};
+
+test("a market whose sessions can never hold the window is refused as such, with its longest session", async () => {
+  // Measured 2026-11-25, frxXAUUSD M5 (the 4h window): whole sessions of 276
+  // bars (23 hours) between daily breaks. Sessions that long leave at most 134
+  // of the 153 training windows in the 5,000 bars kept, so 4h never issued.
+  const gold = sessionHistory(300_000, 276, 12, 150);
+  const goldWindows = fitWindowCount(gold);
+  assert.ok(goldWindows < MIN_FIT_WINDOWS && goldWindows <= 134, String(goldWindows));
+  assert.deepEqual(sessionShortfall(gold, FORECAST_HISTORY_BARS), { longestUnbrokenBars: 276, sessionsSeen: 17, trainingWindowsPossible: 134 });
+  const { service, counter } = sessionService(gold, 150);
+  await assert.rejects(service.issue(1, "frxXAUUSD", "4h"), refusedWith("MARKET_SESSIONS_TOO_SHORT", detail => {
+    assert.equal(detail?.timeframe, "M5"); assert.equal(detail?.longestUnbrokenBars, 276); assert.equal(detail?.sessionsSeen, 17);
+    assert.equal(detail?.trainingWindowsPossible, 134); assert.equal(detail?.trainingWindows, goldWindows);
+    assert.equal(detail?.trainingWindowsNeeded, MIN_FIT_WINDOWS); assert.equal(detail?.historyBarLimit, FORECAST_HISTORY_BARS);
+  }));
+  // Said first, whether the market is open or closed: no wait changes it.
+  const closed = sessionService(gold, 150, gold.at(-1)!.closeTime + 7_200_000);
+  await assert.rejects(closed.service.issue(1, "frxXAUUSD", "4h"), refusedWith("MARKET_SESSIONS_TOO_SHORT"));
+  // Measured OTC_FTSE M15 (the 8h window): no session longer than 57 bars, so
+  // not even one 180-bar training window, nor 120 unbroken recent bars, exists.
+  const otc = sessionHistory(900_000, 57, 39, 40);
+  const index = sessionService(otc, 40);
+  await assert.rejects(index.service.issue(1, "OTC_FTSE", "8h"), refusedWith("MARKET_SESSIONS_TOO_SHORT", detail => {
+    assert.equal(detail?.longestUnbrokenBars, 57); assert.equal(detail?.trainingWindowsPossible, 0); assert.equal(detail?.trainingWindows, 0);
+  }));
+  assert.equal(counter.fits + closed.counter.fits + index.counter.fits, 0);
+});
+test("a gap that will clear keeps its own refusal: the window is not called impossible", async () => {
+  // One recent outage on a continuous market: no whole session, so nothing is claimed about sessions.
+  const outage = sessionHistory(60_000, 4950, 30, 50);
+  assert.deepEqual(unbrokenRunLengths(outage), [4950, 50]);
+  assert.equal(sessionShortfall(outage, FORECAST_HISTORY_BARS), null);
+  await assert.rejects(sessionService(outage, 50).service.issue(1, "V75"), refusedWith("RECENT_HISTORY_HAS_GAP",
+    detail => assert.equal(detail?.longestUnbrokenBars, undefined)));
+  // Two outages: the whole run between them is long enough to fit, so the gap clears.
+  const twice = sessionHistory(60_000, 4000, 30, 50);
+  assert.deepEqual(unbrokenRunLengths(twice), [950, 4000, 50]);
+  assert.equal(sessionShortfall(twice, FORECAST_HISTORY_BARS), null);
+  await assert.rejects(sessionService(twice, 50).service.issue(1, "V75"), refusedWith("RECENT_HISTORY_HAS_GAP"));
+  // A holed store whose newest run is longer than any whole session: history
+  // is still accumulating, so the short window count is not a session limit.
+  const holed = runsHistory(60_000, [100, 100, 2000], 30);
+  assert.equal(sessionShortfall(holed, FORECAST_HISTORY_BARS), null);
+  await assert.rejects(sessionService(holed, 2000).service.issue(1, "V75"), refusedWith("UNBROKEN_HISTORY_TOO_SHORT",
+    detail => assert.ok(detail!.trainingWindows! < MIN_FIT_WINDOWS)));
+  // A cut-off oldest run longer than every whole session also leaves the question open.
+  assert.equal(sessionShortfall(runsHistory(300_000, [400, 276, 276, 50], 12), FORECAST_HISTORY_BARS), null);
+});
+test("session capacity bounds the training windows any history of such sessions holds", () => {
+  // The window length is the model's: 180 bars hold one window, 179 none.
+  assert.equal(FIT_WINDOW_BARS, 180);
+  assert.equal(fitWindowCount(fixture(FIT_WINDOW_BARS)), 1); assert.equal(fitWindowCount(fixture(FIT_WINDOW_BARS - 1)), 0);
+  assert.equal(fitWindowCapacity(179, FORECAST_HISTORY_BARS), 0);
+  for (const session of [180, 194, 195, 234, 276, 476, 1428]) for (let offset = 0; offset < 15; offset++) {
+    const whole = Math.floor((FORECAST_HISTORY_BARS - offset - 2) / session);
+    const history = runsHistory(300_000, [offset + 1, ...Array<number>(whole).fill(session), 1], 12);
+    const windows = fitWindowCount(history), bound = fitWindowCapacity(session, history.length);
+    assert.ok(windows <= bound, `${session}/${offset}: ${windows} > ${bound}`);
+    assert.ok(bound <= fitWindowCapacity(session, FORECAST_HISTORY_BARS));
+  }
+  // Measured session lengths: forex M15 weeks (476 bars) fit, forex M30 weeks (234) and gold M5 days (276) cannot.
+  assert.ok(fitWindowCapacity(476, FORECAST_HISTORY_BARS) >= MIN_FIT_WINDOWS);
+  assert.equal(fitWindowCapacity(234, FORECAST_HISTORY_BARS), 98);
+  assert.equal(fitWindowCapacity(276, FORECAST_HISTORY_BARS), 134);
+  // Bars that are not one ordered series of whole bars are not judged.
+  const gold = sessionHistory(300_000, 276, 12, 150);
+  assert.equal(sessionShortfall(gold.map((b, i) => i === 10 ? { ...b, closeTime: b.closeTime + 60_000 } : b), FORECAST_HISTORY_BARS), null);
+  assert.equal(sessionShortfall(gold.map((b, i) => i >= 300 ? { ...b, openTime: b.openTime + 60_000, closeTime: b.closeTime + 60_000 } : b), FORECAST_HISTORY_BARS), null);
+  assert.equal(sessionShortfall([], FORECAST_HISTORY_BARS), null);
+});
+
 test("every forecast window fits inside the model's 60 bars, from 15 minutes to one week", () => {
   assert.deepEqual(FORECAST_HORIZONS.map(h => h.id), ["15m", "30m", "1h", "4h", "8h", "12h", "24h", "2d", "1w"]);
   for (const h of FORECAST_HORIZONS) {
@@ -293,6 +402,28 @@ test("a five-minute model forecasts four hours: 48 bars, five-minute ghost candl
   const s48 = scores.find(s => s.horizon === 48)!;
   assert.equal(s48.minutes, 240); assert.equal(s48.observedThrough, m5AsOf + 48 * step);
 });
+test("on a paper-covered feed a BASELINE forecast issues no paper order", async () => {
+  const deriv: DataOrigin = { ...origin, provider: "deriv_public", kind: "BROKER_HISTORY" };
+  // The fixture's pre-break model passes its gate. Rejecting the gates on a copy
+  // leaves the forecast on base rates (BASELINE), as most real markets are.
+  const derivModel = fitStructuralModel(bars, deriv);
+  const rejected = { accepted: false, blend: 0, selectedBlend: 0, n: 0, gain: null, lowerGain: null, reason: "INDEPENDENT_GATE_REJECTED" };
+  const baselineModel = { ...structuredClone(derivModel), prebreakGate: rejected, confirmationGate: { ...rejected, reason: "SELECTION_ONLY" } };
+  for (const [fitted, mode] of [[derivModel, "PREBREAK"], [baselineModel, "BASELINE"]] as const) {
+    const service = new StructuralForecastService({ repository: memory(), now: () => asOf + 1000,
+      readFeed: async () => ({ bars, origin: deriv, ready: true, reason: null }),
+      fit: () => structuredClone(fitted) });
+    const row = await service.issue(1, "V75", "15m");
+    assert.equal(row.forecast.mode, mode);
+    if (mode === "BASELINE") {
+      assert.equal(row.forecast.paperInstruction?.action, "HOLD");
+      assert.match(row.forecast.paperInstruction!.reason, /No first-break model has passed its independent test here, so no paper order is issued/);
+    } else {
+      // The gated forecast is judged by the bars and odds; it never gets the BASELINE hold.
+      assert.doesNotMatch(row.forecast.paperInstruction!.reason, /no paper order is issued/);
+    }
+  }
+});
 test("a requested window reads its own bar length and an unknown window is refused", async () => {
   const seen: string[] = [];
   const service = new StructuralForecastService({ repository: memory(), now: () => asOf + 1000,
@@ -301,11 +432,35 @@ test("a requested window reads its own bar length and an unknown window is refus
   const row = await service.issue(1, "V75", "15m");
   assert.equal(row.forecast.horizonId, "15m"); assert.equal(row.forecast.horizonBars, 15);
   assert.ok(row.forecast.horizons.some(h => h.minutes === 15));
+  assert.equal(row.forecast.paperInstruction?.action, "HOLD");
+  assert.match(row.forecast.paperInstruction!.reason, /tracking is unavailable on this feed/);
   assert.deepEqual(seen, ["M1"]);
   await assert.rejects(service.issue(1, "V75", "3h"), (e: unknown) => e instanceof ForecastRefusal && e.code === "INVALID_HORIZON");
   // An eight-hour window asks for 15-minute bars and refuses a feed of any other length.
   await assert.rejects(service.issue(1, "V75", "8h"), (e: unknown) => e instanceof ForecastRefusal && e.code === "FEED_BAR_LENGTH_MISMATCH");
   assert.equal(seen.at(-1), "M15");
+});
+
+test("accuracy reports give displayed probability ties no directional credit", () => {
+  const rows: Array<{ p: [number, number, number]; outcome: number }> = [
+    { p: [.48, .48, .04], outcome: 0 },
+    { p: [.47998, .48002, .04], outcome: 1 },
+    { p: [.49, .47, .04], outcome: 0 },
+  ];
+  const bin = calibrationBins(rows).find(b => b.n > 0)!;
+  close(bin.accuracy!, 1 / 3);
+
+  const tied = structuredClone(model());
+  tied.availableAt = 0;
+  tied.geometryGate.accepted = tied.confirmationGate.accepted = tied.prebreakGate.accepted = false;
+  // At bar five both sides have the same displayed odds, with a tiny raw up lead.
+  tied.baseline = Array.from({ length: 60 }, (_, i) => i === 4 ? [.48002, 0, .47998, 0] : [0, 0, 0, 0]);
+  const [h] = walkForwardAccuracy(bars, origin, [5], { folds: 1, fit: () => tied }).horizons;
+  assert.ok(h!.forecasts > 0 && h!.outcomes.up > 0);
+  assert.equal(h!.topClassHitRate, 0);
+  assert.equal(h!.baselineTopClassHitRate, 0);
+  assert.equal(h!.leans, 0);
+  assert.equal(h!.leanPrecision, null);
 });
 
 test("walk-forward accuracy fits only on bars before each cutoff and finds no edge in a random walk", () => {
@@ -483,4 +638,90 @@ test("a forecast issued while an earlier one of the window is open is saved as a
   };
   assert.deepEqual((await fresh(10 * 60_000)).update, { of: "anchor", anchorAsOf: asOf - 10 * 60_000, barsIntoWindow: 10 });
   assert.equal((await fresh(60 * 60_000)).update, undefined);
+});
+
+test("on M15 the volatility range is the hour-of-week band fitted on training bars; M1 keeps the 120-bar band", () => {
+  // M1: the bar size was not measured (docs/STRUCTURAL_VOL_RANGE_RESULTS.md), so no profile.
+  const m1 = model();
+  assert.equal(m1.volRange, undefined);
+  assert.equal(forecastStructural(m1, bars.slice(-120), origin, false, 60, undefined, bars).range?.volatility, "RECENT_120_BARS");
+  const m15 = fixture(5000, 900_000), m15Origin = { ...origin, symbol: "EURUSD" };
+  const fittedM15 = fitStructuralModel(m15, m15Origin);
+  const profile = fittedM15.volRange!;
+  assert.ok(profile, "M15 model carries a profile");
+  assert.equal(profile.stepMs, 900_000);
+  assert.equal(profile.halfLifeBars, 96);
+  assert.ok(profile.fittedThrough <= fittedM15.trainedThrough, "profile fitted on training bars only");
+  const f = forecastStructural(fittedM15, m15.slice(-120), m15Origin, false, 48, "12h", m15);
+  assert.equal(f.range?.volatility, "HOUR_OF_WEEK");
+  if (f.range?.engine === "VOLATILITY") {
+    const band = seasonalBandAt(m15, profile, 48)!;
+    close(f.trajectories!.find(t => t.kind === "BULL")!.endChange, band.bull[47]!);
+    close(f.trajectories!.find(t => t.kind === "BEAR")!.endChange, band.bear[47]!);
+  }
+  // Without the feed (or a feed ending at another bar) it falls back to the 120-bar band.
+  assert.equal(forecastStructural(fittedM15, m15.slice(-120), m15Origin, false, 48).range?.volatility, "RECENT_120_BARS");
+  assert.equal(forecastStructural(fittedM15, m15.slice(-120), m15Origin, false, 48, undefined, m15.slice(0, -1)).range?.volatility, "RECENT_120_BARS");
+  // Symmetric in logs whichever band is drawn: no direction.
+  const vol = analogTrajectories(fittedM15, m15.slice(-120), f.features, 48, "VOLATILITY", seasonalBandAt(m15, profile, 48));
+  close(vol[0]!.endChange, seasonalBandAt(m15, profile, 48)!.bull[47]!);
+  close((1 + vol[0]!.endChange) * (1 + vol[2]!.endChange), 1);
+});
+
+test("route estimates condition each future close on the first break within the issued horizon", () => {
+  const anchor = bars[119]!;
+  const episode = (first: number, second: number, eventBar: number) => ({
+    origin: anchor.closeTime, history: [anchor], features: [], eligible: true, step: 60_000,
+    future: [first, second].map((ratio, i) => ({ ...bars[120 + i]!, close: anchor.close * ratio })),
+    event: { ...model().training.find(e => e.event)!.event!, cause: "BOS_UP", time: anchor.closeTime + eventBar * 60_000 } as const,
+  });
+  const examples = [episode(1.01, .98, 1), episode(1.03, 1.02, 2), episode(1.02, 1.01, 1), episode(2, 3, 3)];
+  const point = estimatePrice({ method: "ANALOG_MEDIAN", tested: 50 }, examples, anchor, 2, 60_000);
+  close(point.candles[0]!.close, anchor.close * 1.025);
+  const fallback = estimatePrice(undefined, examples, anchor, 2, 60_000);
+  const flat = scoreClosePath(fallback, examples[0]!.future)!;
+  assert.equal(fallback.method, "FLAT");
+  assert.equal(flat.matched, 2);
+  assert.equal(flat.mae, flat.flatMae);
+  const [up, down, neither] = forecastRoutes(examples, anchor, 2, 60_000);
+  assert.equal(up!.matches, 3);
+  close(up!.candles[0]!.close, anchor.close * 1.02);
+  close(up!.candles[1]!.close, anchor.close * 1.01);
+  assert.equal(up!.candles[0]!.openTime, anchor.closeTime);
+  assert.equal(up!.candles[1]!.closeTime, anchor.closeTime + 120_000);
+  assert.equal(neither!.matches, 1);
+  assert.deepEqual(neither!.candles, []);
+  assert.equal(down!.matches, 0);
+  assert.equal(favoredScenario([.455, .545, 0]), "DOWN_FIRST");
+  assert.equal(favoredScenario([.5001, .4999, 0]), null);
+  const projected = up!.candles[1]!;
+  const score = scoreForecastRoute(up!, [{ ...projected, close: anchor.close * 1.015 }, { ...up!.candles[0]!, closeTime: 0 }])!;
+  assert.equal(score.matched, 1);
+  close(score.mae, anchor.close * .005);
+  close(score.flatMae, anchor.close * .015);
+});
+
+test("specialist fits ignore held-out labels, reproduce votes and preserve the incumbent forecast", () => {
+  const source: DataOrigin = { ...origin, provider: "deriv_public", kind: "BROKER_HISTORY" };
+  const original = fitStructuralModel(bars, source);
+  const changedBars = structuredClone(bars);
+  for (const bar of changedBars) {
+    if (bar.openTime < original.partitions.holdout!.first!) continue;
+    for (const field of ["open", "high", "low", "close"] as const) bar[field] *= 1.01;
+  }
+  const refit = fitStructuralModel(changedBars, source);
+  assert.deepEqual(original.atiSpecialists, refit.atiSpecialists);
+  const specialists = original.atiSpecialists!;
+  const forecast = forecastStructural(original, bars.slice(-120), source, false, 15, "15m");
+  const receipt = forecast.atiSpecialists!;
+  assert.equal(receipt.trainedThrough, original.training.at(-1)!.future[14]!.closeTime);
+  const native = forecastStructural({ ...original, atiSpecialists: undefined }, bars.slice(-120), source, false, 15, "15m");
+  const { atiSpecialists, ...incumbent } = forecast;
+  assert.deepEqual(incumbent, native);
+  assert.ok(atiSpecialists);
+  for (const id of specialistIds) {
+    assert.deepEqual(receipt.probabilities[id], predictHead(specialists.heads[id], specialistFeatures[id].map(k => forecast.features[k]!)));
+  }
+  assert.equal(forecastStructural(original, bars.slice(-120), source, false, 30, "30m").atiSpecialists, undefined);
+  assert.equal(model().atiSpecialists, undefined);
 });

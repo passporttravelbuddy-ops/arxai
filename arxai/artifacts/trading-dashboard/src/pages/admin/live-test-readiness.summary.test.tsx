@@ -26,7 +26,7 @@ function state(c: Partial<State["panelC_operatorAccess"]>): State {
     panelB_masterLiveGates: {
       masterSwitchEnabled: true, platformMode: "LIVE", liveEnabled: true,
       sharedLiveTradingEnabled: true, masterBridgeLiveEnabled: true,
-      accountRoutingMode: "SHARED_MASTER_MT5", emergencyKillSwitch: false,
+      accountRoutingMode: "SHARED_MASTER_MT5", emergencyKillSwitch: false, platformStopEngaged: false,
       killSwitchEngagedAt: null, killSwitchReason: null, queueDepth: 0, currentOpenExposureLots: 0,
     },
     panelC_operatorAccess: {

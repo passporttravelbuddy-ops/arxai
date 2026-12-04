@@ -28,6 +28,7 @@ import {
 } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useToast } from "@/hooks/use-toast";
+import { useCurrentUser } from "@/hooks/useCurrentUser";
 import {
   Settings2,
   RotateCcw,
@@ -214,6 +215,9 @@ export default function StrategySettings() {
   const resetStrategies = useResetStrategies();
   const queryClient = useQueryClient();
   const { toast } = useToast();
+  const { user } = useCurrentUser();
+  // The strategies table is shared by every user; the API lets only admins change it.
+  const canEdit = user?.role === "ADMIN" || user?.role === "OWNER";
 
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [draftParams, setDraftParams] = useState<Record<string, unknown>>({});
@@ -316,12 +320,15 @@ export default function StrategySettings() {
           <h2 className="text-2xl font-bold tracking-tight flex items-center gap-2">
             <Settings2 className="text-primary" /> Visual Strategy Builder
           </h2>
-          <p className="text-muted-foreground text-sm mt-1">
-            Select a strategy to edit its parameters. Toggle on/off individually or apply a market preset.
+          <p data-testid="strategy-settings-not-read" className="text-muted-foreground text-sm mt-1 max-w-2xl">
+            These switches and parameters are stored settings. The scanner and Eleanor do not read them:
+            they evaluate every strategy family, and the measured-edge check decides whether anything is
+            shown as a trade. The switch only sets which strategies Bot Control offers.
+            {canEdit ? "" : " Only an admin can change them."}
           </p>
           {!isLoading && (
             <p className="text-xs text-muted-foreground font-mono mt-1">
-              {activeCount}/{totalCount} strategies active
+              {activeCount}/{totalCount} switched on (stored setting)
             </p>
           )}
         </div>
@@ -343,7 +350,7 @@ export default function StrategySettings() {
             size="sm"
             className="gap-1.5 shrink-0"
             onClick={handleApplyPreset}
-            disabled={resetStrategies.isPending}
+            disabled={!canEdit || resetStrategies.isPending}
           >
             <RotateCcw size={13} />
             {resetStrategies.isPending ? "Applying…" : "Apply Preset"}
@@ -402,14 +409,12 @@ export default function StrategySettings() {
                             >
                               {strat.enabled ? "ON" : "OFF"}
                             </Badge>
-                            {strat.winRate > 0 && (
-                              <Badge
-                                variant="outline"
-                                className="text-[9px] px-1 py-0 h-4 font-mono text-primary border-primary/25"
-                              >
-                                {strat.winRate.toFixed(1)}%
-                              </Badge>
-                            )}
+                            <Badge
+                              variant="outline"
+                              className="text-[9px] px-1 py-0 h-4 font-mono text-muted-foreground"
+                            >
+                              {strat.winRate != null ? `${strat.winRate.toFixed(1)}% measured` : "not measured"}
+                            </Badge>
                           </div>
                         </div>
                       </div>
@@ -417,7 +422,8 @@ export default function StrategySettings() {
                         checked={strat.enabled}
                         onCheckedChange={() => {}}
                         onClick={(e) => handleToggle(strat, e)}
-                        disabled={updateStrategy.isPending}
+                        disabled={!canEdit || updateStrategy.isPending}
+                        aria-label={`${strat.name} on or off`}
                         className="shrink-0"
                       />
                     </CardContent>
@@ -470,22 +476,15 @@ export default function StrategySettings() {
               </div>
 
               {/* Stats */}
-              {(selected.winRate > 0 || selected.totalSignals > 0) && (
-                <div className="flex gap-5 pt-2 text-sm text-muted-foreground font-mono">
-                  {selected.winRate > 0 && (
-                    <span>
-                      Win Rate:{" "}
-                      <span className="text-primary font-semibold">{selected.winRate.toFixed(1)}%</span>
-                    </span>
-                  )}
-                  {selected.totalSignals > 0 && (
-                    <span>
-                      Signals:{" "}
-                      <span className="text-foreground font-semibold">{selected.totalSignals}</span>
-                    </span>
-                  )}
-                </div>
-              )}
+              <p data-testid="strategy-measurement" className="pt-2 text-sm text-muted-foreground">
+                {selected.winRate != null
+                  ? `Measured hit rate ${selected.winRate.toFixed(1)}% over ${selected.totalSignals ?? 0} graded calls`
+                    + ` (${selected.measurementSource ?? "unknown source"}). `
+                    + (selected.edgeDetected ? "The fit found a measured edge." : "The fit found no measured edge.")
+                  : selected.totalSignals != null
+                    ? `Not measured yet: ${selected.totalSignals} graded calls, too few for a fit.`
+                    : "Not measured: no graded calls for this strategy yet."}
+              </p>
             </CardHeader>
 
             <Separator />
@@ -517,7 +516,7 @@ export default function StrategySettings() {
                 <Button
                   className="flex-1 gap-1.5"
                   onClick={handleSave}
-                  disabled={!isDirty || updateStrategy.isPending}
+                  disabled={!canEdit || !isDirty || updateStrategy.isPending}
                 >
                   <Save size={13} />
                   {updateStrategy.isPending ? "Saving…" : "Save Parameters"}

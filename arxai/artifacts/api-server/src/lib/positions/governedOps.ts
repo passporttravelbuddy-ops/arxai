@@ -12,6 +12,7 @@
 
 import { and, desc, eq, inArray } from "drizzle-orm";
 import { arxLiveCommandsTable, db, mt5DemoCommandsTable } from "@workspace/db";
+import { normalizeSymbol } from "../instruments/index.js";
 
 export type GovernedVenue = "DEMO" | "LIVE";
 
@@ -21,6 +22,8 @@ export interface GovernedPosition {
   symbol: string;
   side: "BUY" | "SELL";
   lots: number;
+  /** LIVE: the stored row, when known; the operation is then bound to it. */
+  positionRowId?: number | null;
 }
 
 export interface GovernedOpResult { ok: boolean; commandId: string | null; reason: string | null }
@@ -34,15 +37,45 @@ const sideOf = (v: unknown): "BUY" | "SELL" | null => {
   return s === "BUY" || s === "SELL" ? s : null;
 };
 
-/** The trader's own ARX-governed entry for this broker ticket, or null (opened outside ARX). */
-export async function findGovernedPosition(userId: number, ticket: string, lots?: number | null): Promise<GovernedPosition | null> {
+/**
+ * What the caller knows about the position it means. A broker ticket is unique
+ * only within one broker account, so one trader can hold the same ticket on a
+ * LIVE and a DEMO account. The ticket alone never decides which one to change.
+ */
+export interface GovernedPositionExpectation {
+  /** The venue the caller is acting on; its entry wins when both venues match. */
+  venue?: GovernedVenue | null;
+  /** The symbol and side shown to the trader; a different position is never returned. */
+  symbol?: string | null;
+  side?: string | null;
+}
+
+/**
+ * Pick the one governed entry the caller means, or null. With no venue to
+ * decide by, a ticket that matches on both venues is ambiguous and refused.
+ */
+export function chooseGovernedPosition(candidates: GovernedPosition[], expect: GovernedPositionExpectation = {}): GovernedPosition | null {
+  const matching = candidates.filter((c) =>
+    (expect.symbol == null || normalizeSymbol(expect.symbol) === normalizeSymbol(c.symbol))
+    && (expect.side == null || sideOf(expect.side) === c.side));
+  const onVenue = expect.venue == null ? null : matching.find((c) => c.venue === expect.venue);
+  if (onVenue) return onVenue;
+  return matching.length === 1 ? matching[0]! : null;
+}
+
+/** The trader's own ARX-governed entry for this broker ticket, or null (opened outside ARX, or ambiguous). */
+export async function findGovernedPosition(userId: number, ticket: string, lots?: number | null,
+  expect: GovernedPositionExpectation = {}): Promise<GovernedPosition | null> {
+  const candidates: GovernedPosition[] = [];
   const [live] = await db.select().from(arxLiveCommandsTable).where(and(
     eq(arxLiveCommandsTable.userId, userId), eq(arxLiveCommandsTable.brokerTicket, ticket),
     inArray(arxLiveCommandsTable.status, LIVE_EXPOSED), inArray(arxLiveCommandsTable.commandType, LIVE_OPEN_TYPES),
   )).orderBy(desc(arxLiveCommandsTable.id)).limit(1);
   const liveSide = sideOf(live?.side);
-  if (live && liveSide) {
-    return { venue: "LIVE", ticket, symbol: live.symbol, side: liveSide, lots: lots ?? Number(live.executedVolume ?? live.requestedVolume) };
+  // A cancelled entry is a position only if part of it filled.
+  const liveFilled = live != null && (live.status !== "LIVE_CANCELLED" || (live.executedVolume ?? 0) > 0);
+  if (live && liveSide && liveFilled) {
+    candidates.push({ venue: "LIVE", ticket, symbol: live.symbol, side: liveSide, lots: lots ?? Number(live.executedVolume ?? live.requestedVolume) });
   }
   const [demo] = await db.select().from(mt5DemoCommandsTable).where(and(
     eq(mt5DemoCommandsTable.userId, userId), eq(mt5DemoCommandsTable.brokerTicket, ticket),
@@ -51,9 +84,9 @@ export async function findGovernedPosition(userId: number, ticket: string, lots?
   const p = (demo?.payload ?? {}) as Record<string, unknown>;
   const demoSide = sideOf(p["side"]);
   if (demo && demoSide) {
-    return { venue: "DEMO", ticket, symbol: String(p["symbol"] ?? ""), side: demoSide, lots: lots ?? demo.fillVolume ?? Number(p["lotSize"] ?? 0) };
+    candidates.push({ venue: "DEMO", ticket, symbol: String(p["symbol"] ?? ""), side: demoSide, lots: lots ?? demo.fillVolume ?? Number(p["lotSize"] ?? 0) });
   }
-  return null;
+  return chooseGovernedPosition(candidates, expect);
 }
 
 /** Move the stop and/or target of a governed position through its venue's queue. */
@@ -62,7 +95,7 @@ export async function submitGovernedModify(userId: number, pos: GovernedPosition
   if (pos.venue === "LIVE") {
     const pipe = await import("../live/liveCommandPipeline.js");
     const draft = await pipe.createLiveOpsDraft({
-      userId, commandType: "MODIFY_LIVE_SLTP", brokerTicket: pos.ticket, symbol: pos.symbol, side: pos.side,
+      userId, commandType: "MODIFY_LIVE_SLTP", brokerTicket: pos.ticket, positionRowId: pos.positionRowId, symbol: pos.symbol, side: pos.side,
       volume: pos.lots, newStopLoss: stopLoss, newTakeProfit: takeProfit, sourcePage,
     });
     if (!draft.ok) return { ok: false, commandId: null, reason: draft.reason };
@@ -82,7 +115,7 @@ export async function submitGovernedClose(userId: number, pos: GovernedPosition,
   if (pos.venue === "LIVE") {
     const pipe = await import("../live/liveCommandPipeline.js");
     const draft = await pipe.createLiveOpsDraft({
-      userId, commandType: "CLOSE_LIVE_POSITION", brokerTicket: pos.ticket, symbol: pos.symbol, side: pos.side,
+      userId, commandType: "CLOSE_LIVE_POSITION", brokerTicket: pos.ticket, positionRowId: pos.positionRowId, symbol: pos.symbol, side: pos.side,
       volume: pos.lots, sourcePage,
     });
     if (!draft.ok) return { ok: false, commandId: null, reason: draft.reason };

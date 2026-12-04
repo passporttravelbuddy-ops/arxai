@@ -30,7 +30,7 @@ const DEFINERS = new Set(["lib/live/liveCommandPipeline.ts", "lib/mt5/demoComman
 
 /** [file, pattern, what] — hooks that must exist. */
 export const REQUIRED_HOOKS: Array<[string, RegExp, string]> = [
-  ["routes/mt5Live.ts", /scheduleGuardian\(\s*"LIVE"[^;]*"fill"\s*\)/, "live fill handler schedules the Guardian"],
+  ["routes/mt5Live.ts", /scheduleGuardian\(\s*"LIVE"[^;]*"fill",\s*connectionAccount\(conn\)\s*\)/, "live fill handler schedules the Guardian on the reporting account"],
   ["routes/mt5Live.ts", /scheduleGuardian\(\s*"LIVE"[^;]*"snapshot"\s*\)/, "live position snapshot schedules the Guardian"],
   ["routes/mt5DemoBridge.ts", /scheduleGuardian\(\s*"DEMO"[^;]*"fill"\s*\)/, "demo fill handler schedules the Guardian"],
   ["routes/mt5.ts", /scheduleGuardian\(\s*"DEMO"[^;]*"snapshot"\s*\)/, "the trader's own position snapshot schedules the Guardian"],

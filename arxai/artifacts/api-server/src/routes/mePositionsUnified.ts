@@ -114,6 +114,7 @@ router.get("/me/positions/all", requireUser, async (req, res) => {
     ...unifiedPositionFreshness(r.observedAt, nowMs),
     scope: "live" as const,
     brokerTicket: r.ticket,
+    positionRowId: r.id,
     symbol: r.symbol,
     side: r.side,
     lotSize: Number(r.lots),

@@ -48,9 +48,11 @@ const { categorizeOpportunities } = await import("@workspace/domain/signal-intel
 const { oppToScannerInput } = await import("../scalp/scalpService.js");
 const { evaluateScalp } = await import("../scalp/scalpEngine.js");
 const { evaluateMarketDataSufficiency } = await import("@workspace/domain/market");
+const { MEASURED_EDGE } = await import("./_measuredEdgeStamp.js");
 
 function liveRow(symbol = "EURUSD"): ScannerOpportunity {
   return {
+    calibration: MEASURED_EDGE, // EDGE-EVIDENCE CAP: a clean fixture has a measured edge
     symbol,
     timeframe: "M5",
     bias: "bullish",
@@ -195,8 +197,10 @@ test("control: a connected calendar and a synthetic market are not flagged 'not 
 });
 
 test("synthetic instruments are not held back by an unchecked calendar", async () => {
-  const row = await decorated("fetch_error", "Volatility 75 Index");
-  assert.notEqual(row.newsContext?.eventRiskUnchecked, true);
+  for (const symbol of ["Volatility 75 Index", "V75", "V50_1S", "1HZ50V", "R_75"]) {
+    const row = await decorated("fetch_error", symbol);
+    assert.notEqual(row.newsContext?.eventRiskUnchecked, true, symbol);
+  }
 });
 
 // No economic calendar is connected: that is not a FAILED check (gating stays

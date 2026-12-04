@@ -1,5 +1,5 @@
 // Build OO — Integration test runner routes. NN-protected. PAPER_ONLY.
-import { Router, type IRouter } from "express";
+import { Router, type IRouter, type NextFunction, type Request, type Response } from "express";
 import { readRoleFromRequest } from "../lib/security/middleware.js";
 
 import { db } from "@workspace/db";
@@ -27,14 +27,27 @@ function envelope(payload: Record<string, unknown>) {
   };
 }
 
-router.post("/integration-tests/run", async (req, res) => {
+// Running the suite and reading its results both need admin:health_check.
+// /run used to check it while /demo ran the same runner (writing run rows and
+// returning unscrubbed results) and /runs exposed every security-control
+// result to any signed-in user (roadmap 2026-12-02, write/read route audit).
+// Only the static group list stays open.
+const INTEGRATION_TEST_PATHS = [
+  "/integration-tests/run", "/integration-tests/runs", "/integration-tests/demo",
+];
+async function requireHealthCheck(req: Request, res: Response, next: NextFunction): Promise<void> {
   const role = readRoleFromRequest(req);
   const decision = await checkPermission(role, "admin:health_check");
   if (!decision.allowed) {
-    await recordSecurityEvent({ eventType: "PERMISSION_DENIED", severity: "WARNING", actorRole: role, permissionKey: "admin:health_check", route: "/api/integration-tests/run", status: "DENIED", message: `DENIED — ${role} cannot run integration tests` });
+    await recordSecurityEvent({ eventType: "PERMISSION_DENIED", severity: "WARNING", actorRole: role, permissionKey: "admin:health_check", route: `/api${req.path}`, status: "DENIED", message: `DENIED — ${role} cannot use the integration test runner` });
     res.status(403).json(envelope({ result: { status: "REJECTED" } }));
     return;
   }
+  next();
+}
+router.use(INTEGRATION_TEST_PATHS, requireHealthCheck);
+
+router.post("/integration-tests/run", async (req, res) => {
   const requested = Array.isArray(req.body?.groups) ? req.body.groups : null;
   const groups = (requested ?? TEST_GROUPS).filter((g: string): g is TestGroup => (TEST_GROUPS as readonly string[]).includes(g));
   if (groups.length === 0) { res.status(400).json(envelope({ error: "No valid groups provided" })); return; }
@@ -65,7 +78,7 @@ router.get("/integration-tests/groups", async (_req, res) => {
 
 router.post("/integration-tests/demo", async (_req, res) => {
   const result = await runTestGroups(["safety", "security", "data_protection"]);
-  res.json(envelope({ demoRun: { runId: result.runId, counts: result.counts, sample: result.results.slice(0, 3) } }));
+  res.json(envelope({ demoRun: scrub({ runId: result.runId, counts: result.counts, sample: result.results.slice(0, 3) }) }));
 });
 
 export default router;

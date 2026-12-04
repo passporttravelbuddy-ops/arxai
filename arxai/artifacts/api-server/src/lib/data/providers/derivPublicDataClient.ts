@@ -1,3 +1,6 @@
+import { publicPaperBrackets } from "../../tradeEngine/publicPaperBrackets.js";
+import { randomUUID } from "node:crypto";
+import { recordPublicDerivQuote } from "../atiDerivQuotes.js";
 // Public market data only. This connection never reads credentials, creates an
 // account session, sends authorize/OTP, or accepts an order/account operation.
 import WebSocket from "ws";
@@ -9,10 +12,12 @@ export const derivPublicDataEnabled = () => process.env.ARX_DERIV_PUBLIC_DATA_EN
 const ERROR = (code: string) => new Error(code);
 const FRESH_MS = 30_000;
 const DISCOVERY_MS = 300_000;
+// Give discovery two normal heartbeats to renew before the existing snapshot expires.
+const DISCOVERY_RENEW_AHEAD_MS = 60_000;
 const ACTION_KEYS: Record<string, readonly string[]> = {
   ping: ["ping"], time: ["time"], active_symbols: ["active_symbols"],
   ticks: ["ticks", "subscribe"],
-  ticks_history: ["ticks_history", "end", "style", "granularity", "count"],
+  ticks_history: ["ticks_history", "end", "style", "granularity", "count", "adjust_start_time"],
   forget: ["forget"],
 };
 
@@ -27,6 +32,8 @@ export function assertPublicDataRequest(payload: Record<string, unknown>): void 
   if ((action === "ticks" || action === "ticks_history") && (typeof payload[action] !== "string" || !/^\w{2,30}$/.test(payload[action] as string))) throw ERROR("DERIV_PUBLIC_INVALID_REQUEST");
   if (action === "ticks" && payload.subscribe !== undefined && payload.subscribe !== 1) throw ERROR("DERIV_PUBLIC_INVALID_REQUEST");
   if (action === "forget" && (typeof payload.forget !== "string" || payload.forget.length > 256 || !payload.forget)) throw ERROR("DERIV_PUBLIC_INVALID_REQUEST");
+  if (action === "ticks_history" && payload.adjust_start_time !== undefined &&
+      (payload.adjust_start_time !== 1 || payload.end === "latest")) throw ERROR("DERIV_PUBLIC_INVALID_REQUEST");
   if (action === "ticks_history" && (payload.style !== "candles" || ![60,120,180,300,600,900,1800,3600,7200,14400,28800,86400].includes(payload.granularity as number) || !Number.isInteger(payload.count) || (payload.count as number) < 1 || (payload.count as number) > 5000 || !(payload.end === "latest" || (Number.isInteger(payload.end) && (payload.end as number) > 0)))) throw ERROR("DERIV_PUBLIC_INVALID_REQUEST");
 }
 
@@ -37,7 +44,10 @@ export function normalizePublicTick(raw: unknown, expected: string, now: number)
   const t = record(raw);
   if (!t || t.symbol !== undefined && t.underlying_symbol !== undefined && t.symbol !== t.underlying_symbol) return null;
   if ((t.underlying_symbol ?? t.symbol) !== expected || typeof t.epoch !== "number" || !Number.isSafeInteger(t.epoch) || t.epoch <= 0 || t.epoch * 1000 > now || typeof t.quote !== "number" || !Number.isFinite(t.quote) || t.quote <= 0) return null;
-  return { symbol: expected, epoch: t.epoch, quote: t.quote };
+  const { bid, ask } = t;
+  const sides = typeof bid === "number" && Number.isFinite(bid) && bid > 0 &&
+    typeof ask === "number" && Number.isFinite(ask) && ask >= bid ? { bid, ask } : {};
+  return { symbol: expected, epoch: t.epoch, quote: t.quote, ...sides };
 }
 
 export function normalizePublicCandles(raw: unknown, now: number, granularity?: DerivGranularity): DerivCandle[] {
@@ -58,6 +68,10 @@ export function normalizePublicCandles(raw: unknown, now: number, granularity?: 
   }
   return candles;
 }
+
+// Deriv stamps whole seconds. A tick can reach this host just before that
+// second starts. It can be staged, but cannot enter the chart or feed earlier.
+export const DERIV_PUBLIC_MAX_CLOCK_LEAD_MS = 5_000;
 
 interface Options {
   enabled?: () => boolean;
@@ -84,9 +98,13 @@ export class DerivPublicDataClient {
   private opening: Promise<void> | null = null;
   private pending = new Map<number, Pending>();
   private ticks = new Map<string, DerivTick>();
+  /** The tick each stream published just before its current `ticks` entry. */
+  private previousTicks = new Map<string, DerivTick>();
+  private staged = new Map<string, Map<number, { tick: DerivTick; receivedAt: number; timer: ReturnType<typeof setTimeout> }>>();
   private listeners = new Set<DerivTickListener>();
   private desired = new Set<string>();
   private subscriptions = new Map<string, string>();
+  private subscriptionStreams = new Map<string, string>();
   private subscriptionPromises = new Map<string, Promise<DerivTick | null>>();
   private intentVersions = new Map<string, number>();
   private candlePromises = new Map<string, Promise<DerivCandle[]>>();
@@ -139,8 +157,23 @@ export class DerivPublicDataClient {
   getActiveSymbolsError() { return this.discoveryError; }
   hasSymbolHistory(symbol: string) { return this.isConnected() && this.historySymbols.has(symbol); }
   getLastCandleAt() { return this.lastCandle === null ? null : new Date(this.lastCandle * 1000).toISOString(); }
-  getCachedTickByDerivId(symbol: string) { return this.isConnected() && this.isSymbolAvailable(symbol) ? this.ticks.get(symbol) ?? null : null; }
+  getCachedTickByDerivId(symbol: string): DerivTick | null {
+    if (!this.isConnected() || !this.isSymbolAvailable(symbol)) return null;
+    this.releaseStaged(symbol);
+    const tick = this.ticks.get(symbol);
+    return tick && tick.epoch * 1000 <= this.now() ? tick : null;
+  }
   getCachedTick(symbol: string) { return this.getCachedTickByDerivId(symbol); }
+  /**
+   * The tick this stream published just before `latest`, or null. `latest`
+   * must be the tick getCachedTickByDerivId just returned (checked by
+   * identity), so the pair always describes two consecutive published ticks.
+   */
+  getPreviousTickByDerivId(symbol: string, latest: DerivTick): DerivTick | null {
+    if (this.ticks.get(symbol) !== latest) return null;
+    const previous = this.previousTicks.get(symbol);
+    return previous && previous.epoch < latest.epoch ? previous : null;
+  }
   getLastTickAt() { const epoch = this.lastTickEpoch(); return epoch === null ? null : new Date(epoch * 1000).toISOString(); }
   getLastTickAgeMs() { const epoch = this.lastTickEpoch(); return epoch === null ? null : this.now() - epoch * 1000; }
   hasRecentTick(maxAgeMs = FRESH_MS) { const age = this.getLastTickAgeMs(); return this.isConnected() && age !== null && age >= 0 && age <= maxAgeMs; }
@@ -165,7 +198,8 @@ export class DerivPublicDataClient {
         clearTimeout(timeout);
         this.connected = false; this.connectedAt = null; this.opening = null;
         this.disconnect = null; this.ws = null;
-        this.discovery = null; this.discoveryPromise = null; this.ticks.clear(); this.subscriptions.clear();
+        for (const symbol of this.staged.keys()) this.clearStaged(symbol);
+        this.discovery = null; this.discoveryPromise = null; this.ticks.clear(); this.previousTicks.clear(); this.subscriptions.clear(); this.subscriptionStreams.clear();
         this.subscriptionPromises.clear(); this.candlePromises.clear(); this.candleCache.clear(); this.lastCandle = null; this.historySymbols.clear();
         if (this.pingTimer) clearInterval(this.pingTimer);
         this.pingTimer = null;
@@ -186,12 +220,7 @@ export class DerivPublicDataClient {
         if (finished || generation !== this.generation || this.stopped || !this.configured()) { ws.terminate(); return; }
         opened = true; clearTimeout(timeout); this.connected = true; this.connectedAt = this.now(); this.opening = null; this.lastError = null;
         resolve();
-        this.pingTimer = setInterval(() => {
-          // A half-open socket must not retain a connected badge indefinitely.
-          void this.request({ ping: 1 }).then(() => this.discover()).catch(() => {
-            if (generation === this.generation) this.disconnect?.();
-          });
-        }, this.options.pingMs ?? 30_000);
+        this.pingTimer = setInterval(() => { void this.heartbeat(generation); }, this.options.pingMs ?? 30_000);
         this.pingTimer.unref?.();
         void this.warmup(generation);
       });
@@ -203,6 +232,26 @@ export class DerivPublicDataClient {
     // Synchronous factory failure must not poison all later connection attempts.
     void opening.catch(() => { if (this.opening === opening) this.opening = null; });
     return opening;
+  }
+
+  private async heartbeat(generation: number) {
+    try {
+      await this.request({ ping: 1 });
+    } catch {
+      if (generation === this.generation) this.disconnect?.();
+      return;
+    }
+    if (generation !== this.generation || !this.isConnected()) return;
+    try {
+      await this.discover(DISCOVERY_RENEW_AHEAD_MS);
+      await this.restoreSubscriptions(generation);
+    } catch (error) {
+      // The ping succeeded. Retry a transient discovery failure on the next heartbeat.
+      // isSymbolAvailable still checks the original expiry on each released tick.
+      const transient = error instanceof Error && ["DERIV_PUBLIC_REQUEST_TIMEOUT", "DERIV_PUBLIC_RateLimit",
+        "DERIV_PUBLIC_RATE_LIMITED", "DERIV_PUBLIC_BUSY"].includes(error.message);
+      if (!transient && generation === this.generation) this.disconnect?.();
+    }
   }
 
   private requireSession(generation: number): void {
@@ -250,18 +299,59 @@ export class DerivPublicDataClient {
     // Ignore unsolicited, late-forgotten, previous-session and mismatched streams.
     if (typeof symbol === "string" && typeof sub === "string" && this.subscriptions.get(symbol) === sub && this.desired.has(symbol)) this.acceptTick(tick, symbol);
   }
+  private clearStaged(symbol: string) {
+    const pending = this.staged.get(symbol);
+    if (pending) for (const item of pending.values()) clearTimeout(item.timer);
+    this.staged.delete(symbol);
+  }
+  private releaseStaged(symbol: string) {
+    const pending = this.staged.get(symbol);
+    if (!pending) return;
+    const now = this.now();
+    for (const epoch of Array.from(pending.keys()).sort((a, b) => a - b)) {
+      if (epoch * 1000 > now) break;
+      const item = pending.get(epoch)!;
+      clearTimeout(item.timer);
+      pending.delete(epoch);
+      if (this.subscriptions.has(symbol) && this.desired.has(symbol) && this.isSymbolAvailable(symbol)) {
+        this.publishTick(item.tick, item.receivedAt);
+      }
+    }
+    if (!pending.size) this.staged.delete(symbol);
+  }
   private acceptTick(raw: unknown, symbol: string): DerivTick | null {
     if (!this.isSymbolAvailable(symbol)) return null;
-    const tick = normalizePublicTick(raw, symbol, this.now());
+    const now = this.now();
+    const tick = normalizePublicTick(raw, symbol, now + DERIV_PUBLIC_MAX_CLOCK_LEAD_MS);
+    this.releaseStaged(symbol);
+    if (!tick) return this.getCachedTick(symbol);
+    const delay = tick.epoch * 1000 - now;
+    if (delay <= 0) return this.publishTick(tick, now);
+    const pending = this.staged.get(symbol) ?? new Map();
+    if (!pending.has(tick.epoch)) {
+      const timer = setTimeout(() => this.releaseStaged(symbol), delay);
+      timer.unref?.();
+      pending.set(tick.epoch, { tick, receivedAt: now, timer });
+      this.staged.set(symbol, pending);
+    }
+    return this.getCachedTick(symbol);
+  }
+  private publishTick(tick: DerivTick, receivedAt: number): DerivTick | null {
+    const symbol = tick.symbol;
     const prior = this.ticks.get(symbol);
-    if (!tick || prior && (tick.epoch < prior.epoch || tick.epoch === prior.epoch && tick.quote !== prior.quote)) return prior ?? null;
+    if (prior && (tick.epoch < prior.epoch || tick.epoch === prior.epoch && tick.quote !== prior.quote)) return prior ?? null;
     if (prior?.epoch === tick.epoch) return prior;
+    if (prior) this.previousTicks.set(symbol, prior); else this.previousTicks.delete(symbol);
     this.ticks.set(symbol, tick);
+    const releasedAt = this.now();
+    publicPaperBrackets.observe(tick, receivedAt, releasedAt);
+    const streamId = this.subscriptionStreams.get(symbol);
+    if (streamId) recordPublicDerivQuote(tick, streamId, receivedAt, releasedAt);
     for (const listener of this.listeners) { try { listener(tick); } catch { /* observers do not own transport */ } }
     return tick;
   }
-  private async discover(): Promise<void> {
-    if (this.isActiveSymbolsLoaded()) return;
+  private async discover(renewAheadMs = 0): Promise<void> {
+    if (this.isActiveSymbolsLoaded() && this.getLastDiscoveryAgeMs()! <= DISCOVERY_MS - renewAheadMs) return;
     if (this.discoveryPromise) return this.discoveryPromise;
     const work = (async () => {
       await this.open();
@@ -282,11 +372,18 @@ export class DerivPublicDataClient {
     try { await work; } catch (err) { this.discoveryError = (err as Error).message; throw err; }
     finally { if (this.discoveryPromise === work) this.discoveryPromise = null; }
   }
+  private async restoreSubscriptions(generation: number) {
+    for (const symbol of this.desired) {
+      if (generation !== this.generation || !this.isConnected()) return;
+      if (!this.subscriptions.has(symbol) && this.isSymbolAvailable(symbol))
+        await this.subscribeTicks(symbol).catch(() => {});
+    }
+  }
   private async warmup(generation: number) {
     this.warmupAt = this.now();
     try {
       await this.discover();
-      for (const symbol of this.desired) { if (generation !== this.generation) return; await this.subscribeTicks(symbol).catch(() => {}); }
+      await this.restoreSubscriptions(generation);
       if (generation === this.generation) this.warmedAt = this.now();
     } catch { /* diagnostic state carries discovery error; on-demand reads retry */ }
   }
@@ -305,8 +402,9 @@ export class DerivPublicDataClient {
       const id = record(msg.subscription)?.id;
       if (typeof id !== "string" || !id) throw ERROR("DERIV_PUBLIC_INVALID_SUBSCRIPTION");
       if (version !== (this.intentVersions.get(symbol) ?? 0) || !this.desired.has(symbol)) { await this.request({ forget: id }); return null; }
-      if (!normalizePublicTick(msg.tick, symbol, this.now())) { await this.request({ forget: id }); throw ERROR("DERIV_PUBLIC_INVALID_TICK"); }
+      if (!normalizePublicTick(msg.tick, symbol, this.now() + DERIV_PUBLIC_MAX_CLOCK_LEAD_MS)) { await this.request({ forget: id }); throw ERROR("DERIV_PUBLIC_INVALID_TICK"); }
       this.subscriptions.set(symbol, id);
+      this.subscriptionStreams.set(symbol, randomUUID());
       return this.acceptTick(msg.tick, symbol);
     })();
     this.subscriptionPromises.set(symbol, work);
@@ -315,8 +413,8 @@ export class DerivPublicDataClient {
   async unsubscribeTicks(symbol: string) {
     if (!this.known.some(s => s.derivId === symbol)) return { ok: false, forgot: false, reason: "DERIV_PUBLIC_UNKNOWN_SYMBOL" };
     this.intentVersions.set(symbol, (this.intentVersions.get(symbol) ?? 0) + 1);
-    this.desired.delete(symbol); this.ticks.delete(symbol);
-    const id = this.subscriptions.get(symbol); this.subscriptions.delete(symbol);
+    this.clearStaged(symbol); this.desired.delete(symbol); this.ticks.delete(symbol); this.previousTicks.delete(symbol);
+    const id = this.subscriptions.get(symbol); this.subscriptions.delete(symbol); this.subscriptionStreams.delete(symbol);
     if (!id) return { ok: true, forgot: false, reason: "not_subscribed" };
     try { const result = await this.request({ forget: id }); return { ok: true, forgot: result.forget === 1 || result.forget === true }; }
     catch { return { ok: false, forgot: false, reason: "DERIV_PUBLIC_FORGET_UNCONFIRMED" }; }
@@ -327,7 +425,9 @@ export class DerivPublicDataClient {
     // Panels request small windows of different lengths (probe, heat, chart,
     // Eleanor). Share one bounded current window without multiplying requests.
     // Historical pagination keeps its exact endpoint and requested count.
-    const payload = { ticks_history: symbol, style: "candles", granularity,
+    // A historical cursor can land on a weekend. Ask for the previous session
+    // while keeping every returned bar inside the original end boundary.
+    const payload = { ticks_history: symbol, style: "candles", granularity, ...(end !== undefined ? { adjust_start_time: 1 } : {}),
       count: end === undefined ? Math.max(256, requestedCount) : requestedCount, end: end ?? "latest" };
     assertPublicDataRequest(payload);
     const requestedAt = this.now();
@@ -351,11 +451,16 @@ export class DerivPublicDataClient {
       if (echo && echo.ticks_history !== undefined && echo.ticks_history !== symbol) throw ERROR("DERIV_PUBLIC_SYMBOL_MISMATCH");
       // req_id binds the response to a request, but contradictory provider
       // metadata must never relabel a different timeframe/history range.
-      for (const field of ["style", "granularity", "count", "end"] as const) {
+      for (const field of ["style", "granularity", "count", "end", "adjust_start_time"] as const) {
         if (echo && echo[field] !== undefined && echo[field] !== payload[field]) throw ERROR("DERIV_PUBLIC_HISTORY_REQUEST_MISMATCH");
       }
-      const candles = normalizePublicCandles(msg.candles, this.now(), granularity);
-      if (candles.length > payload.count || end !== undefined && candles.some(c => c.epoch > end)) throw ERROR("DERIV_PUBLIC_HISTORY_RANGE_MISMATCH");
+      const receivedAt = this.now();
+      const latestAllowed = end === undefined ? receivedAt + DERIV_PUBLIC_MAX_CLOCK_LEAD_MS : receivedAt;
+      const history = normalizePublicCandles(msg.candles, latestAllowed, granularity);
+      if (history.length > payload.count || end !== undefined && history.some(c => c.epoch > end)) throw ERROR("DERIV_PUBLIC_HISTORY_RANGE_MISMATCH");
+      // A forming bar may already carry the venue's next minute. Keep the
+      // preceding history visible and fetch that bar again once its minute starts.
+      const candles = history.filter(bar => bar.epoch * 1000 <= receivedAt);
       if (candles.length) {
         this.lastCandle = Math.max(this.lastCandle ?? 0, candles[candles.length - 1]!.epoch); this.historySymbols.add(symbol);
         if (end === undefined) {

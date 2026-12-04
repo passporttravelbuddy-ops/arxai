@@ -13,9 +13,9 @@
 // - Daily P/L, open-position counts, and trades-taken are derived from REAL
 //   execution rows / broker positions only — never from intents.
 
-import { livePositionColumns } from "../positions/ledger.js";
+import { livePositionColumns, livePositionLedger } from "../positions/ledger.js";
 import { selectLiveOpenPositions, RISK_COUNT_BASIS } from "../positions/openPositions.js";
-import { eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import {
   db,
   selfTradeAgentExecutionsTable,
@@ -60,6 +60,7 @@ export interface AgentExecutionGateResult {
   sizeMultiplier: number;
   thesis: TradeThesis | null;
   dailyPnlUsd: number;
+  weeklyPnlUsd: number;
   openPositionsCount: number;
   tradesTakenToday: number;
 }
@@ -86,27 +87,42 @@ function toQuotaContext(
 }
 
 /**
- * Realized P/L for the day from CLOSED executions (real fills only) PLUS the
- * floating P/L of still-open FILLED executions (read from the real broker
- * arx_live_positions rows). Executions whose realized P/L could not be computed
- * from genuine fills contribute 0 — never an invented number.
+ * Realized P/L for the day from CLOSED executions (real fills only), PLUS the
+ * floating P/L of still-open FILLED executions, PLUS the live ledger's closing
+ * P/L of FILLED executions whose position closed today without an agent close
+ * (a stop or target at the broker, or a close by hand): the execution stays
+ * FILLED, so without this a stop-out counted as no loss at all.
+ *
+ * An amount that is not recorded is never read as 0: `dailyPnlComplete` is
+ * false and `dailyPnlUsd` is only the part that is known.
  */
 export async function computeAgentDailyPnlUsd(
   agentId: number,
   executingUserId: number | null,
   now: Date,
-): Promise<{ dailyPnlUsd: number; openPositionsCount: number }> {
+): Promise<{ dailyPnlUsd: number; dailyPnlComplete: boolean; weeklyPnlUsd: number; weeklyPnlComplete: boolean; openPositionsCount: number }> {
   const start = startOfUtcDay(now);
+  // The last 7 days, the window the Risk Governor's weekly limit uses.
+  const weekStart = new Date(now.getTime() - 7 * 86_400_000);
   const execs = await db
     .select()
     .from(selfTradeAgentExecutionsTable)
     .where(eq(selfTradeAgentExecutionsTable.agentId, agentId));
 
   let realizedToday = 0;
+  let realizedWeek = 0;
+  let dailyPnlComplete = true;
+  let weeklyPnlComplete = true;
+  // One closed trade's P/L, counted in each window its close falls in.
+  const closed = (at: Date, pnl: number | null) => {
+    if (at >= weekStart) { if (pnl != null) realizedWeek += pnl; else weeklyPnlComplete = false; }
+    if (at >= start) { if (pnl != null) realizedToday += pnl; else dailyPnlComplete = false; }
+  };
+  const unknown = () => { dailyPnlComplete = false; weeklyPnlComplete = false; };
   for (const e of execs) {
     if (e.status !== "CLOSED") continue;
-    if (!e.closedAt || e.closedAt < start) continue;
-    if (e.realizedPnl != null) realizedToday += e.realizedPnl;
+    if (e.closedAt) closed(e.closedAt, e.realizedPnl);
+    else unknown();
   }
 
   const filled = execs.filter((e) => e.status === "FILLED" && e.brokerTicket != null);
@@ -140,10 +156,29 @@ export async function computeAgentDailyPnlUsd(
     });
     for (const p of exposure) {
       if (p.floatingPl != null) floating += Number(p.floatingPl);
+      else unknown();
+    }
+    // The row an execution opened (sourceCommandId), else the row with its
+    // ticket: a ticket alone can name another account's position.
+    const rows = await livePositionLedger.read({ where: and(
+      eq(livePositionColumns.userId, executingUserId),
+      inArray(livePositionColumns.brokerTicket, tickets),
+    ) });
+    for (const e of filled) {
+      const named = rows.filter((p) => p.brokerTicket === e.brokerTicket);
+      const own = named.filter((p) => e.commandId != null && p.sourceCommandId === e.commandId);
+      // Filled, but the broker has not reported the position yet.
+      if (named.length === 0) unknown();
+      for (const p of own.length > 0 ? own : named) {
+        if (p.closedAt != null) closed(p.closedAt, p.floatingPl != null ? Number(p.floatingPl) : null);
+      }
     }
   }
 
-  return { dailyPnlUsd: round2(realizedToday + floating), openPositionsCount };
+  return {
+    dailyPnlUsd: round2(realizedToday + floating), dailyPnlComplete,
+    weeklyPnlUsd: round2(realizedWeek + floating), weeklyPnlComplete, openPositionsCount,
+  };
 }
 
 function round2(n: number): number {
@@ -170,13 +205,14 @@ export async function evaluateAgentExecution(
   }
 
   const kill = await assertAgentNotKilled({
+    agentId: agent.id,
     agentKey: agent.agentKey,
     symbol: decision.symbol,
     strategy: decision.setupType ?? null,
   });
 
   const tradesTakenToday = await countAgentFilledTradesToday(agent.id, now);
-  const { dailyPnlUsd, openPositionsCount } = await computeAgentDailyPnlUsd(
+  const { dailyPnlUsd, dailyPnlComplete, weeklyPnlUsd, weeklyPnlComplete, openPositionsCount } = await computeAgentDailyPnlUsd(
     agent.id,
     executingUserId,
     now,
@@ -211,6 +247,19 @@ export async function evaluateAgentExecution(
     killEngaged: kill.killed,
     openPositionsCount,
     maxConcurrentPositions: settings.maxConcurrentPositions,
+    // A loss already past the cap blocks even when more is still unknown.
+    dailyPnlUsd: dailyPnlComplete || dailyPnlUsd <= -settings.maxDailyLossUsd ? dailyPnlUsd : null,
+    maxDailyLossUsd: settings.maxDailyLossUsd,
+    weeklyPnlUsd: weeklyPnlComplete || weeklyPnlUsd <= -settings.maxWeeklyLossUsd ? weeklyPnlUsd : null,
+    maxWeeklyLossUsd: settings.maxWeeklyLossUsd,
+    permissions: {
+      symbol: decision.symbol,
+      setupType: decision.setupType ?? null,
+      allowedSymbols: settings.allowedSymbols,
+      allowedSessions: settings.allowedSessions,
+      allowedStrategies: settings.allowedStrategies,
+      newsTradingPermission: settings.newsTradingPermission,
+    },
     executingUserId,
     hasMasterLiveAccess,
     now: now.getTime(),
@@ -228,6 +277,7 @@ export async function evaluateAgentExecution(
     sizeMultiplier,
     thesis,
     dailyPnlUsd,
+    weeklyPnlUsd,
     openPositionsCount,
     tradesTakenToday,
   };

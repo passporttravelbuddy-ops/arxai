@@ -5757,7 +5757,7 @@ paths:
           description: Risk events list
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/VaultEventsList" }
+              schema: { $ref: "#/components/schemas/RiskEventsList" }
 
   /execution-confirmations:
     get:
@@ -11557,23 +11557,27 @@ components:
     ProfitMissionProbability:
       type: object
       description: >
-        Advisory probability / risk read. Every value is a labelled ESTIMATE;
-        `sampleSize` is 0 in Phase 1 so a sample-size warning is always present and
-        `planningProjectionOnly` is true (forward math, not backtested).
+        Chance of reaching the target, shown only when measured from graded
+        missions. `sampleSize` is 0 in Phase 1 and no graded outcomes exist, so
+        every chance is null (unmeasured) and `planningProjectionOnly` is true.
+        The best and worst scenarios are arithmetic from the inputs.
       required:
         [targetHitProbability, drawdownRisk, failureProbability, projections,
          confidence, sampleSize, sampleSizeWarnings, planningProjectionOnly,
          planningProjectionNote, isEstimate, disclaimer]
       properties:
-        targetHitProbability: { type: number, description: "0–100 estimate." }
-        drawdownRisk: { type: number, description: "0–100 estimate." }
-        failureProbability: { type: number, description: "0–100 estimate." }
+        targetHitProbability: { type: number, nullable: true, description: "0–100 measured share of comparable graded missions that reached their target; null when unmeasured." }
+        drawdownRisk: { type: number, nullable: true, description: "0–100 measured share of comparable graded missions that drew down; null when unmeasured." }
+        failureProbability: { type: number, nullable: true, description: "100 − targetHitProbability; null when unmeasured." }
         projections:
           type: object
           required: [best, expected, worst]
           properties:
             best: { $ref: "#/components/schemas/ProfitMissionScenarioProjection" }
-            expected: { $ref: "#/components/schemas/ProfitMissionScenarioProjection" }
+            expected:
+              allOf: [{ $ref: "#/components/schemas/ProfitMissionScenarioProjection" }]
+              nullable: true
+              description: Always null; an expected ending needs measured ending values.
             worst: { $ref: "#/components/schemas/ProfitMissionScenarioProjection" }
         confidence: { type: string, enum: [low, medium, high] }
         sampleSize: { type: integer }
@@ -12223,6 +12227,9 @@ components:
         entryPrice: { type: number, nullable: true }
         entryZoneLow: { type: number, nullable: true }
         entryZoneHigh: { type: number, nullable: true }
+        confirmationClose:
+          type: number
+          description: Prior candle close that the bid must exceed on a buy or the ask must stay below on a sell at entry.
 
     MissionProposalRiskPlan:
       type: object
@@ -13901,6 +13908,12 @@ components:
           description: >
             What lastTickTime is: the producer's own tick time, or the time this
             server received the tick (never proof the tick is current).
+        lastTickPrice:
+          type: ["number", "null"]
+          description: >
+            The price of the tick at lastTickTime on the bars' own basis, set
+            only with lastTickTimeBasis producer_tick and only when that tick is
+            provably no older than the newest bar's close; null otherwise.
 
     ChartMergeSeamReport:
       type: object
@@ -14383,6 +14396,7 @@ components:
         range: { type: ["number", "null"], description: High minus low of the latest closed bar }
         body: { type: ["number", "null"], description: abs(close - open) of the latest closed bar }
         avgRange: { type: ["number", "null"], description: Mean high-low across analyzed bars }
+        nextMomentumRangeAbove: { type: number, description: Next candle range must exceed this price distance to satisfy the chart momentum rule }
         atr: { type: ["number", "null"], description: Simple ATR (mean true range) across analyzed bars }
 
     ChartFastFlags:
@@ -15611,12 +15625,12 @@ components:
         priceObservedAt:
           type: string
           nullable: true
-          description: Observation time bound to this price; null when a forming close has no provider price-bound tick timestamp.
+          description: The time this exact price was observed — the producer tick's own time (producer_tick) or a closed candle's close time; null for a forming close, which carries no clock.
         priceBasis:
           type: string
           nullable: true
-          enum: [forming_candle_close, closed_candle_close]
-          description: The source observation represented by price, separate from the last closed candle and latest feed tick.
+          enum: [producer_tick, forming_candle_close, closed_candle_close]
+          description: The source observation represented by price — the producer's latest tick (only when it is provably no older than the newest bar's close), a forming candle's close, or a closed candle's close. Separate from the last closed candle and latest feed tick fields.
         lastCandleAt: { type: string, nullable: true }
         lastTickAt: { type: string, nullable: true }
         notLiveReason:
@@ -18911,7 +18925,7 @@ components:
 
     Strategy:
       type: object
-      required: [id, name, description, enabled, winRate, totalSignals]
+      required: [id, name, description, enabled, winRate, totalSignals, edgeDetected, measurementSource]
       properties:
         id:
           type: integer
@@ -18921,10 +18935,23 @@ components:
           type: string
         enabled:
           type: boolean
+          description: Stored setting. The scanner and Eleanor do not read it (they evaluate every family); Bot Control lists only enabled strategies.
         winRate:
           type: number
+          nullable: true
+          description: Measured hit rate (%) of this family's graded calls, pooled over markets and timeframes; null when not measured.
         totalSignals:
           type: integer
+          nullable: true
+          description: Number of graded calls behind winRate; null when there is no fit.
+        edgeDetected:
+          type: boolean
+          nullable: true
+          description: Whether the calibration fit found a measured edge; null when not measured.
+        measurementSource:
+          type: string
+          nullable: true
+          description: Where the graded calls came from (for example historical_replay); null when not measured.
         parameters:
           type: object
           additionalProperties: true
@@ -19151,6 +19178,13 @@ components:
                   - type: string
                   - type: "null"
               publishedAt: { type: string }
+              observedAt: { type: string }
+              timeBasis:
+                type: string
+                enum: [publication, provider_first_seen]
+              verification:
+                type: string
+                enum: [headline_only]
         affectedCurrencies:
           type: array
           items: { type: string }
@@ -21049,7 +21083,7 @@ components:
 
     MarketBrainResult:
       type: object
-      required: [symbol, category, direction, confidence, entry, stopLoss, takeProfit, riskReward, strategy, marketCondition, technicalBias, macroBias, session, newsRisk, riskApproved, blockedReason, reasons, timestamp, scoring]
+      required: [symbol, category, direction, directionEdge, confidence, entry, stopLoss, takeProfit, riskReward, strategy, marketCondition, technicalBias, macroBias, session, newsRisk, riskApproved, blockedReason, reasons, timestamp, scoring]
       properties:
         symbol: { type: string }
         category: { type: string }
@@ -21088,6 +21122,27 @@ components:
         newsDetails:
           type: object
           additionalProperties: true
+        directionEdge:
+          $ref: "#/components/schemas/DirectionEdge"
+
+    DirectionEdge:
+      type: object
+      description: >-
+        Whether a BUY or SELL call is a trade idea or a watch idea. A call is a trade idea only when its
+        engine's graded outcome record shows a measured probability, a score that beat the base rate out of
+        sample, and a win rate above the plan's break-even after the spread. Display only: the raw call is
+        unchanged.
+      required: [status, actionable, reason, probability, n, breakEven, source]
+      properties:
+        status:
+          type: string
+          enum: [no_call, simulated, unmeasured, no_edge, no_plan, below_breakeven, measured_edge]
+        actionable: { type: boolean, description: True only for measured_edge. }
+        reason: { type: ["string", "null"], description: Plain-English sentence; null when actionable or no call. }
+        probability: { type: ["number", "null"], description: Measured probability (0-1) behind the verdict. }
+        n: { type: integer, description: Graded calls behind the verdict. }
+        breakEven: { type: ["number", "null"], description: Win rate this plan needs to break even. }
+        source: { type: string, description: Where N came from (the fit's source), or none. }
 
     SymbolRegistryItem:
       type: object
@@ -21238,6 +21293,19 @@ components:
         events:
           type: array
           items: { $ref: "#/components/schemas/VaultEvent" }
+
+    RiskEventsList:
+      type: object
+      required: [events, scope, scopeNote]
+      properties:
+        events:
+          type: array
+          items: { $ref: "#/components/schemas/VaultEvent" }
+        scope:
+          type: string
+          enum: [all_users, own_and_platform]
+          description: all_users for operators; otherwise the caller's own locks plus platform safety events.
+        scopeNote: { type: string }
 
     StateTransitionEntry:
       type: object

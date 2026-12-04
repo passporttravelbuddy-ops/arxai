@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { StructuralForecastPanel, trajectoryChartLabel, trajectoryLabel, rangeSentence } from "./StructuralForecastPanel";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { forecastHorizon } from "@workspace/domain/structural";
+import { StructuralForecastPanel, forecastDirectionRead, routeProgress, ForecastDirectionSummary, trajectoryChartLabel, trajectoryLabel, rangeSentence, forecastRefusalMessage } from "./StructuralForecastPanel";
 
 const row = { id: "saved-1", issuedAt: 1800000000000, scores: [], forecast: {
   asOf: 1800000000000, origin: { symbol: "V75", provider: "deriv" }, mode: "BASELINE", version: "arx-v6.7-implementation-1",
@@ -48,13 +49,53 @@ describe("ARX structural forecast controls", () => {
     expect((await screen.findByRole("alert")).textContent).toMatch(/H4 feed.*50 of 153 gap-free training windows/);
     expect(JSON.parse(fetch.mock.calls[3]![1].body)).toEqual({ symbol: "V75", horizon: "1w" });
   });
-  it("does not draw a window's paths on a chart of another candle length and offers to switch", async () => {
+  it("says plainly when a market's sessions can never hold a window, and stops offering it on that market", async () => {
+    // Measured 2026-11-25, frxXAUUSD M5: whole sessions of 276 bars between daily breaks.
+    const detail = { timeframe: "M5", chartSource: "deriv_public", chartQuality: "clean", chartAiUsable: true, historySource: "deriv_public", closedBars: 150,
+      barsBeforeLastGap: 4850, lastCloseAgeSeconds: 1, longestUnbrokenBars: 276, sessionsSeen: 17, trainingWindows: 110, trainingWindowsNeeded: 153,
+      trainingWindowsPossible: 134, historyBarLimit: 5000 };
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(response({ forecasts: [] }))
+      .mockResolvedValueOnce(response({ saved: false, reason: "MARKET_SESSIONS_TOO_SHORT", detail }, false)));
+    const { rerender } = render(<StructuralForecastPanel symbol="XAUUSD" onPaths={vi.fn()} />);
+    const windowOption = (id: string) => Array.from((screen.getByLabelText("Forecast window") as HTMLSelectElement).options).find(o => o.value === id)!;
+    fireEvent.change(screen.getByLabelText("Forecast window"), { target: { value: "4h" } });
+    fireEvent.click(screen.getByRole("button", { name: "Forecast 4 hours ahead" }));
+    expect((await screen.findByTestId("forecast-window-unavailable")).textContent).toBe("4 hours ahead can't be forecast on this market. In 17 sessions, "
+      + "its longest unbroken run was 276 M5 bars (23 hours); sessions that long fit at most 134 of the 153 training windows the model needs "
+      + "in the 5,000 bars it keeps. Waiting won't change this; a shorter window may fit.");
+    expect(screen.queryByText(/Live update unavailable/)).toBeNull();
+    expect((screen.getByRole("button", { name: "Forecast 4 hours ahead" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByLabelText("Dynamic forecast") as HTMLInputElement).disabled).toBe(true);
+    expect(windowOption("4h").textContent).toBe("4 hours · not on this market");
+    // Other windows are still offered, and another market is judged on its own sessions.
+    fireEvent.change(screen.getByLabelText("Forecast window"), { target: { value: "1h" } });
+    expect((screen.getByRole("button", { name: "Forecast 1 hour ahead" }) as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.queryByTestId("forecast-window-unavailable")).toBeNull();
+    rerender(<StructuralForecastPanel symbol="V75" onPaths={vi.fn()} />);
+    await waitFor(() => expect(windowOption("4h").textContent).toBe("4 hours"));
+  });
+  it("names the unbroken run one training window needs when no session is that long", () => {
+    // Measured OTC_FTSE M15: no session longer than 57 bars.
+    expect(forecastRefusalMessage("MARKET_SESSIONS_TOO_SHORT", { timeframe: "M15", longestUnbrokenBars: 57, sessionsSeen: 86, trainingWindows: 0,
+      trainingWindowsNeeded: 153, trainingWindowsPossible: 0, historyBarLimit: 5000 }, forecastHorizon("8h")!))
+      .toBe("8 hours ahead can't be forecast on this market. In 86 sessions, its longest unbroken run was 57 M15 bars (14.3 hours); "
+        + "each training window needs 180 bars (45 hours) in a row. Waiting won't change this; a shorter window may fit");
+  });
+  it("says what clears a temporary gap in the recent history", () => {
+    expect(forecastRefusalMessage("RECENT_HISTORY_HAS_GAP", { timeframe: "M15", chartSource: "deriv_public", chartQuality: "clean", chartAiUsable: true,
+      historySource: "deriv_public", closedBars: 37, barsBeforeLastGap: 4963, lastCloseAgeSeconds: 30 }, forecastHorizon("8h")!))
+      .toBe("recent history has gap (M15 feed: deriv_public, quality clean, analysis-usable; history: deriv_public, 37 unbroken closed bars, "
+        + "4963 older bars behind a gap; last bar closed 30s ago); it can be forecast once 83 more M15 bars close without a gap");
+  });
+  it("switches the chart to the requested forecast interval on success", async () => {
     const onShow = vi.fn();
     vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(response({ forecasts: [] })).mockResolvedValueOnce(response({ saved: true, ...row, forecast: { ...row.forecast, horizonId: "24h" } })));
     const { rerender } = render(<StructuralForecastPanel symbol="V75" onPaths={vi.fn()} chartTimeframe="M1" onShowOnTimeframe={onShow} />);
     fireEvent.change(screen.getByLabelText("Forecast window"), { target: { value: "24h" } });
     fireEvent.click(screen.getByRole("button", { name: "Forecast 24 hours ahead" }));
     const notice = await screen.findByTestId("forecast-timeframe-mismatch");
+    expect(onShow).toHaveBeenCalledTimes(1);
+    expect(onShow).toHaveBeenCalledWith("M30");
     expect(notice.textContent).toMatch(/M30 candles and are not drawn on this M1 chart/);
     fireEvent.click(screen.getByRole("button", { name: "Show on M30" }));
     expect(onShow).toHaveBeenCalledWith("M30");
@@ -78,13 +119,13 @@ describe("ARX structural forecast controls", () => {
     const labels = onPaths.mock.lastCall![0].map((p: { label: string }) => p.label);
     // Short labels on the chart; the full sentence stays in the panel's path list.
     // No tested direction edge on this market: the "x% higher" share is not shown.
-    expect(labels).toEqual(["Bull +1.20% · range top", "Middle +0.10% · median", "Bear −0.90% · range bottom"]);
+    expect(labels).toEqual(["Up first 50.0%", "Median", "Down first 30.0%"]);
     expect(screen.getByLabelText("Projected paths").textContent).toContain("Bull +1.20% · top of the range · up-break first 50%");
     expect(screen.getByLabelText("Projected paths").textContent).toContain("Bear −0.90% · bottom of the range · down-break first 30%");
     expect(screen.getByLabelText("Projected paths").textContent).not.toMatch(/ended higher|ended lower/);
-    expect(screen.getByTestId("forecast-range-engine").textContent).toBe("Range engine for this market: volatility — sized from recent price swings, because the history range did not score reliably better here. On 88 setups the model did not learn from, the history range held 48% of outcomes and the volatility range 51% (ideal 50%). Up/down: no tested edge here, so up and down are treated as equally likely and no “x% higher” is shown.");
+    expect(screen.getByTestId("forecast-range-engine").textContent).toBe("Range engine for this market: volatility — sized from recent price swings, because the history range did not score reliably better here. On 88 setups the model did not learn from, the history range held 48% of outcomes and the volatility range 51% (ideal 50%). The analogs have no verified edge for whether the window ends higher or lower. First-break odds are scored separately.");
     // The explanation matches what is drawn and what was learned (audit 2026-11-15).
-    expect(screen.getByText(/The paths are not price predictions: .*shaded range from bull to bear is where about half of outcomes should end.*adjusted by what earlier graded forecasts showed/)).toBeTruthy();
+    expect(screen.getByText(/The paths are not price predictions: .*shaded range from bull to bear is a nominal 50% endpoint interval; actual coverage can differ.*adjusted by what earlier graded forecasts showed/)).toBeTruthy();
     expect(screen.queryByText(/Ghost candles/)).toBeNull();
     expect(screen.getByTestId("forecast-learning").textContent).toMatch(/Learned from 42 independent graded forecasts.*0\.012 Brier better on the 13 newest/);
     const grades = screen.getByTestId("forecast-grades").textContent!;
@@ -101,6 +142,10 @@ describe("ARX structural forecast controls", () => {
     expect(rangeSentence({ range: { engine: "HISTORY", reason: "HISTORY_RELIABLY_BETTER", tested: 109, historyInside: .24, volatilityInside: .09 }, directionEdge: true } as never))
       .toBe("Range engine for this market: history — the 25th–75th percentile of similar past setups, because it scored reliably better than a volatility range here. On 109 setups the model did not learn from, the history range held 24% of outcomes and the volatility range 9% (ideal 50%). Up/down: the share of similar setups that ended higher beat a coin flip here, so it is shown.");
     expect(rangeSentence({} as never)).toBeNull();
+    const vol = (volatility?: string) => rangeSentence({ range: { engine: "VOLATILITY", reason: "HISTORY_NOT_RELIABLY_BETTER", tested: 0, historyInside: null, volatilityInside: null, volatility } } as never);
+    expect(vol("HOUR_OF_WEEK")).toContain("sized from how much this market usually moves at these hours of the week and how active it has been today");
+    expect(vol("RECENT_120_BARS")).toContain("sized from recent price swings");
+    expect(vol()).toContain("sized from recent price swings");
   });
   it("in dynamic mode shows an update over its faint original and grades updates apart from fresh forecasts", async () => {
     const onPaths = vi.fn();
@@ -121,6 +166,28 @@ describe("ARX structural forecast controls", () => {
     expect(screen.getByTestId("forecast-grade-cohorts").textContent).toBe("Fresh forecasts: 1, average skill 0.60 · Updates mid-window: 1, average skill 0.30 (less time left, so not comparable)");
     expect(screen.getByTestId("forecast-grades").textContent).toMatch(/update \+40 bars/);
   });
+  it("renders saved per-close routes and the actual break weights when a live update fails", async () => {
+    const onPaths = vi.fn(), onShow = vi.fn(), onRead = vi.fn();
+    const candles = row.forecast.paths[0]!.candles;
+    const saved = { ...row, forecast: { ...row.forecast, horizons: [{ bars: 60, minutes: 60, probabilities: [.455, .545, 0] }],
+      routes: [{ scenario: "UP_FIRST", matches: 12, candles }, { scenario: "DOWN_FIRST", matches: 17, candles }, { scenario: "NEITHER", matches: 1, candles: [] }] } };
+    const other = { ...saved, id: "other", issuedAt: saved.issuedAt + 4000, forecast: { ...saved.forecast, horizonId: "1w" } };
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(response({ forecasts: [other, saved] })).mockResolvedValueOnce(response({ saved: false, reason: "LIVE_CHART_UNAVAILABLE" }, false)));
+    render(<StructuralForecastPanel symbol="V75" onPaths={onPaths} onDirectionRead={onRead} chartTimeframe="M15" onShowOnTimeframe={onShow} />);
+    fireEvent.click(screen.getByRole("button", { name: "Forecast 1 hour ahead" }));
+    expect((await screen.findByRole("alert")).textContent).toMatch(/Showing the saved forecast/);
+    expect(onShow).toHaveBeenCalledWith("M1");
+    await waitFor(() => expect(onRead.mock.lastCall?.[0]).toMatchObject({ savedFallback: true, favoriteScenario: "DOWN_FIRST", view: "routes" }));
+    expect(onPaths.mock.lastCall?.[0].map((p: {label: string}) => p.label)).toEqual(["Bullish first 45.5%", "Bearish first 54.5%", "Neither confirmed 0.0%"]);
+    expect((screen.getByLabelText(/No-break route .*too few for a route/) as HTMLInputElement).disabled).toBe(true);
+  });
+  it("scores only completed same-source candles against the frozen route", () => {
+    const b = row.forecast.paths[0]!.candles[0]!;
+    const bar = { openTime: new Date(b.openTime).toISOString(), closeTime: new Date(b.closeTime).toISOString(), close: 101, isComplete: true, isForming: false, source: "deriv" };
+    const route = { scenario: "DOWN_FIRST" as const, matches: 20, candles: [b] };
+    expect(routeProgress(route, [bar], "deriv", b.closeTime - 1)).toMatchObject({ matched: 0, next: b });
+    expect(routeProgress(route, [bar, { ...bar, close: 200, source: "elsewhere" }, { ...bar, close: 300, isForming: true }], "deriv", b.closeTime)).toMatchObject({ matched: 1, mae: .5, flatMae: 1 });
+  });
   it("never claims an unsaved forecast was issued", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(response({ forecasts: [] })).mockResolvedValueOnce(response({ saved: false, reason: "FORECAST_UNAVAILABLE" }, false)));
     render(<StructuralForecastPanel symbol="V75" onPaths={vi.fn()} />);
@@ -133,11 +200,27 @@ describe("ARX structural forecast controls", () => {
     vi.stubGlobal("fetch", fetch);
     render(<StructuralForecastPanel symbol="V75" onPaths={vi.fn()} />);
     fireEvent.click(screen.getByRole("button", { name: "Refresh saved forecasts" }));
+    await screen.findByLabelText("Selected horizon probabilities");
     await screen.findByText("1 hour resolved: 1");
     expect(screen.getByText("Brier: 0.3800")).toBeTruthy();
     fireEvent.change(screen.getByLabelText("Saved forecast"), { target: { value: row.id } });
     await screen.findByText("50.0%");
     expect(fetch).toHaveBeenCalledTimes(1);
+  });
+  it("grades the displayed odds and excludes displayed ties from directional calls", async () => {
+    const saved = (id: string, probabilities: number[], outcome: string, shownBrier?: number) => ({
+      ...row, id, forecast: { ...row.forecast, horizons: [{ bars: 60, minutes: 60, probabilities }],
+        calibration: { applied: true, graded: 40, heldOut: 12, weight: .25, raw: [.6, .2, .2], holdoutGain: .01 } },
+      scores: [{ horizon: 60, outcome, brier: .1, baselineBrier: .4, logLoss: .1, shownBrier }],
+    });
+    const forecasts = [saved("tied", [.49999, .50001, 0], "DOWN_FIRST"), saved("unique", [.2, .6, .2], "DOWN_FIRST", .24)];
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response({ forecasts })));
+    render(<StructuralForecastPanel symbol="V75" onPaths={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Refresh saved forecasts" }));
+    await screen.findByText("Direction precision: 100.0% (1)");
+    expect(screen.getByText("Direction recall: 50.0%")).toBeTruthy();
+    expect(screen.getByText("Brier: 0.3700")).toBeTruthy();
+    expect(screen.getByText("Log loss: 0.6020")).toBeTruthy();
   });
   it("clears old instrument paths when the symbol changes", async () => {
     const onPaths = vi.fn();
@@ -149,4 +232,74 @@ describe("ARX structural forecast controls", () => {
     await waitFor(() => expect(onPaths.mock.lastCall?.[0]).toEqual([]));
     expect(screen.queryByText("50.0%")).toBeNull();
   });
+});
+
+
+describe("chart directional weights", () => {
+  const read = (p: [number, number, number]) => forecastDirectionRead({
+    ...row.forecast, horizonId: "1h", horizons: [{ minutes: 60, bars: 60, probabilities: p }],
+  } as Parameters<typeof forecastDirectionRead>[0]);
+  it("shows the saved probabilities, direction and baseline for the selected horizon", () => {
+    const direction = read([0.455365, 0.5446349, 0.0000001])!;
+    expect(direction.favoredBreak).toBe("down");
+    render(<ForecastDirectionSummary read={direction} />);
+    expect(screen.getByTestId("forecast-direction").textContent).toMatch(/Bearish break favored.*Up first 45.5%.*Down first 54.5%.*No break <0.1%.*8.9 pt lead.*Historical-frequency baseline/);
+  });
+  it("identifies a chart adjustment when the final prebreak stage retained its baseline", () => {
+    const receipt = {
+      ...row.forecast, horizonId: "15m", mode: "BASELINE",
+      horizons: [{ bars: 15, probabilities: [.46, .4, .14] }],
+      baselineMass: Array.from({ length: 60 }, (_, i) => i === 4 ? [.3, 0, .45, 0] : [0, 0, 0, 0]),
+    } as unknown as Parameters<typeof forecastDirectionRead>[0];
+    expect(forecastDirectionRead(receipt)?.basis).toBe("Chart-adjusted probabilities");
+    expect(forecastDirectionRead({ ...receipt, horizons: [{ ...receipt.horizons[0]!, probabilities: [.3, .45, .25] }] })?.basis)
+      .toBe("Historical-frequency baseline");
+  });
+  it("can favor neither, show a displayed tie, or withhold malformed weights", () => {
+    expect(read([.6,.2,.2])?.favoredBreak).toBe("up");
+    expect(read([.2,.2,.6])?.favoredBreak).toBeNull();
+    expect(read([.5,.5,0])?.favoredBreak).toBeNull();
+    expect(read([.2,.2,.6])?.verdict).toBe("No break favored");
+    expect(read([.48002,.47998,.04])?.verdict).toBe("No clear favorite");
+    expect(read([.9,.9,0])).toBeNull();
+  });
+});
+
+it("dynamic Forecast keeps its bar timer when the chart redraws", async () => {
+  vi.useFakeTimers();
+  const fetch = vi.fn(async (_url: string, init?: RequestInit) =>
+    response(init?.method === "POST" ? { saved: true, ...row } : { forecasts: [] }));
+  vi.stubGlobal("fetch", fetch);
+  try {
+    const props = () => ({symbol:"V75",onPaths:vi.fn(),onShowOnTimeframe:vi.fn(),chartTimeframe:"M1"});
+    const view=render(<StructuralForecastPanel {...props()} />);
+    await act(async () => { fireEvent.click(screen.getByRole("checkbox",{name:"Dynamic forecast"})); });
+    for(let i=0;i<15;i++) {
+      view.rerender(<StructuralForecastPanel {...props()} />);
+      await act(async () => { await vi.advanceTimersByTimeAsync(4000); });
+    }
+    expect(fetch.mock.calls.filter(([,opts])=>opts?.method === "POST")).toHaveLength(2);
+  } finally { vi.useRealTimers(); }
+});
+
+it("includes a newly issued paper ticket in the pending count immediately", async () => {
+  const issued = { ...row, paperPublishedAt: row.issuedAt + 1, forecast: { ...row.forecast,
+    paperInstruction: { action:"BUY", reference:100,stop:99,target:101.5,entryLimit:100.25,reason:"test" } } };
+  vi.stubGlobal("fetch",vi.fn().mockResolvedValueOnce(response({ forecasts:[] })).mockResolvedValueOnce(response({saved:true,...issued})));
+  render(<StructuralForecastPanel symbol="V75" onPaths={vi.fn()} />);
+  fireEvent.click(screen.getByRole("button",{name:"Forecast 1 hour ahead"}));
+  expect((await screen.findByLabelText("Forecast paper ticket results")).textContent).toContain("1 open or pending");
+  expect(screen.getByLabelText("Independent first-break accuracy").textContent).toContain("1 unresolved");
+  expect(screen.getByLabelText("Issued Forecast paper order").textContent).toContain("maximum buy ask");
+});
+
+it("shows direction but no order for an archived forecast with an unpublished bracket", async () => {
+  const archived = { ...row, forecast: { ...row.forecast, origin: { symbol: "USDJPY", provider: "deriv_public" },
+    paperInstruction: { action: "BUY", reference: 158.942, stop: 158.8997, target: 159.0054, reason: "Breakout" } } };
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response({ forecasts: [archived] })));
+  render(<StructuralForecastPanel symbol="USDJPY" onPaths={vi.fn()} />);
+  fireEvent.click(screen.getByRole("button", { name: "Refresh saved forecasts" }));
+  expect((await screen.findByLabelText("Forecast paper instruction")).textContent).toContain("None issued");
+  expect(screen.queryByLabelText("Issued Forecast paper order")).toBeNull();
+  expect(screen.getByLabelText("Selected horizon probabilities").textContent).toContain("50.0%");
 });

@@ -18,11 +18,13 @@
 // bridge's position snapshots). DEMO reads mt5_demo_commands against the
 // trader's live_positions rows.
 
-import { livePositionLedger, demoPositionLedger, livePositionColumns, demoPositionColumns } from "../positions/ledger.js";
+import { demoPositionLedger, demoPositionColumns } from "../positions/ledger.js";
+import { readLiveRowsByTicket } from "../positions/livePositionByTicket.js";
+import { chooseTicketRow, commandActsOnPosition, sameBrokerAccountRef, type BrokerAccountRef } from "../positions/ticketAccount.js";
 import { readOpenPositions } from "../positions/openPositions.js";
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { arxLiveCommandsTable, db, mt5DemoCommandsTable, userRiskEventsTable } from "@workspace/db";
-import { logRiskEvent } from "../riskGovernor/riskEvents.js";
+import { logRiskEvent, type RiskEventNotice } from "../riskGovernor/riskEvents.js";
 import { logger } from "../logger.js";
 import { MT5_HEARTBEAT_OFFLINE_AT_MS, classifyHeartbeatAt, heartbeatIsOnline } from "../brokerHub/freshness.js";
 import {
@@ -31,6 +33,7 @@ import {
   type BrokerProtection,
   type GovernedProtection,
   type GuardianAssessment,
+  type GuardianFinding,
 } from "./assess.js";
 
 export type GuardianVenue = "DEMO" | "LIVE";
@@ -92,44 +95,53 @@ export function remainingLots(filled: number, closed: Array<number | null | unde
   return Math.max(0, Math.round(left * 1e8) / 1e8);
 }
 
-async function loadLiveFacts(userId: number, ticket: string): Promise<GuardianFacts | null> {
-  const [open] = await db.select().from(arxLiveCommandsTable).where(and(
+async function loadLiveFacts(userId: number, ticket: string, account?: BrokerAccountRef | null): Promise<GuardianFacts | null> {
+  // The position first: a ticket on two accounts is judged per account.
+  const tickets = await readLiveRowsByTicket({ userId, ticket });
+  const choice = chooseTicketRow(tickets, account);
+  if (!choice.ok) {
+    logger.error({ userId, ticket }, "position guardian: ticket is on two accounts and none was named; not judged");
+    return null;
+  }
+  const pos = choice.row;
+  const self = account ?? pos;
+  const ownAccount = (c: BrokerAccountRef) => self == null || (sameBrokerAccountRef(c, self) ?? tickets.length <= 1);
+  const actsOn = (c: BrokerAccountRef & { payload?: unknown }) =>
+    pos ? commandActsOnPosition(c, pos, tickets.length <= 1) : ownAccount(c);
+  const [open] = (await db.select().from(arxLiveCommandsTable).where(and(
     eq(arxLiveCommandsTable.userId, userId),
     eq(arxLiveCommandsTable.brokerTicket, ticket),
     inArray(arxLiveCommandsTable.status, LIVE_EXPOSED),
     inArray(arxLiveCommandsTable.commandType, LIVE_OPEN_TYPES),
-  )).orderBy(desc(arxLiveCommandsTable.id)).limit(1);
+  )).orderBy(desc(arxLiveCommandsTable.id))).filter(ownAccount);
   const side = sideOf(open?.side);
   if (!open || !side) return null; // not an ARX-governed position
   // A cancelled entry is exposure only if part of it filled.
   if (open.status === "LIVE_CANCELLED" && !((open.executedVolume ?? 0) > 0)) return null;
 
-  const modifies = await db.select().from(arxLiveCommandsTable).where(and(
+  const modifies = (await db.select().from(arxLiveCommandsTable).where(and(
     eq(arxLiveCommandsTable.userId, userId),
     eq(arxLiveCommandsTable.commandType, "MODIFY_LIVE_SLTP"),
     sql`${arxLiveCommandsTable.payload}->>'brokerTicket' = ${ticket}`,
-  )).orderBy(desc(arxLiveCommandsTable.id));
+  )).orderBy(desc(arxLiveCommandsTable.id))).filter(actsOn);
   const lastStop = modifies.find((m) => m.status === "LIVE_FILLED" && m.stopLoss != null);
   const lastTp = modifies.find((m) => m.status === "LIVE_FILLED" && m.takeProfit != null);
   const pending = modifies.some((m) => m.sourcePage === GUARDIAN_SOURCE && LIVE_NON_TERMINAL.includes(m.status));
 
-  const [pos] = await livePositionLedger.read({
-    where: and(eq(livePositionColumns.userId, userId), eq(livePositionColumns.brokerTicket, ticket)),
-    orderBy: [desc(livePositionColumns.id)],
-    limit: 1,
-  });
   // A closed position needs no protection.
   if (pos?.closedAt != null || pos?.reconcileState != null) return null;
   // Approved closes take volume off: a full close ends protection, a partial
   // close leaves the remainder governed (and still protected by its stop).
-  const closes = await db.select({ executed: arxLiveCommandsTable.executedVolume, requested: arxLiveCommandsTable.requestedVolume,
-    at: arxLiveCommandsTable.filledAt })
+  const closes = (await db.select({ executed: arxLiveCommandsTable.executedVolume, requested: arxLiveCommandsTable.requestedVolume,
+    at: arxLiveCommandsTable.filledAt, payload: arxLiveCommandsTable.payload,
+    bridgeConnectionId: arxLiveCommandsTable.bridgeConnectionId, accountLogin: arxLiveCommandsTable.accountLogin,
+    brokerServer: arxLiveCommandsTable.brokerServer })
     .from(arxLiveCommandsTable).where(and(
       eq(arxLiveCommandsTable.userId, userId),
       eq(arxLiveCommandsTable.commandType, "CLOSE_LIVE_POSITION"),
       inArray(arxLiveCommandsTable.status, LIVE_CLOSED_VOLUME),
       sql`${arxLiveCommandsTable.payload}->>'brokerTicket' = ${ticket}`,
-    ));
+    ))).filter(actsOn);
   const filledLots = Number(open.executedVolume ?? open.requestedVolume);
   const lots = remainingLots(filledLots, closes.map((c) => c.executed ?? c.requested));
   if (lots <= LOT_EPS) return null;
@@ -137,6 +149,7 @@ async function loadLiveFacts(userId: number, ticket: string): Promise<GuardianFa
   return {
     governed: {
       ticket, symbol: open.symbol, side, lots,
+      positionRowId: pos?.id ?? null,
       requestedLots: open.requestedVolume, filledLots,
       sizeChangedAt: latest(closes.map((c) => c.at)),
       stopLoss: lastStop?.stopLoss ?? open.stopLoss ?? null,
@@ -153,6 +166,16 @@ async function loadLiveFacts(userId: number, ticket: string): Promise<GuardianFa
           observedAt: pos?.lastSyncedAt ?? null },
     correctionPending: pending,
   };
+}
+
+/**
+ * The demo EA reports prices to 5 decimals and the demo table stores them as
+ * 4-byte reals. A stop that differs from the governed one only by that is the
+ * governed stop, not a moved one.
+ */
+function unrounded(reported: number | null, governed: number | null): number | null {
+  if (reported == null || governed == null) return reported;
+  return Math.abs(reported - governed) <= Math.max(5.1e-6, Math.abs(governed) * 1.2e-7) ? governed : reported;
 }
 
 async function loadDemoFacts(userId: number, ticket: string): Promise<GuardianFacts | null> {
@@ -193,20 +216,23 @@ async function loadDemoFacts(userId: number, ticket: string): Promise<GuardianFa
   const filledLots = open.fillVolume ?? num(p["lotSize"]) ?? 0;
   const lots = remainingLots(filledLots, closes.map((c) => c.fill ?? num(((c.payload ?? {}) as Record<string, unknown>)["lotSize"])));
   if (lots <= LOT_EPS) return null;
+  const governedStop = (lastStop ? num(pl(lastStop)["stopLoss"]) : null) ?? num(p["stopLoss"]);
+  const governedTarget = (lastTp ? num(pl(lastTp)["takeProfit"]) : null) ?? num(p["takeProfit"]);
 
   return {
     governed: {
       ticket, symbol: String(p["symbol"] ?? ""), side, lots,
       requestedLots: num(p["lotSize"]), filledLots,
       sizeChangedAt: latest(closes.map((c) => c.at)),
-      stopLoss: (lastStop ? num(pl(lastStop)["stopLoss"]) : null) ?? num(p["stopLoss"]),
-      takeProfit: (lastTp ? num(pl(lastTp)["takeProfit"]) : null) ?? num(p["takeProfit"]),
+      stopLoss: governedStop,
+      takeProfit: governedTarget,
       sourceCommandId: lastStop?.commandId ?? open.commandId,
       governedAt: (lastStop ?? open).filledAt ?? (lastStop ?? open).updatedAt,
     },
     broker: pos && pos.status !== "CLOSED"
       ? {
-          present: true, side: pos.direction, lots: pos.lotSize, stopLoss: pos.stopLoss, takeProfit: pos.takeProfit,
+          present: true, side: pos.direction, lots: pos.lotSize,
+          stopLoss: unrounded(pos.stopLoss, governedStop), takeProfit: unrounded(pos.takeProfit, governedTarget),
           currentPrice: pos.currentPrice, observedAt: pos.lastSyncedAt,
         }
       : { present: false, side: null, lots: null, stopLoss: null, takeProfit: null, currentPrice: null,
@@ -215,8 +241,9 @@ async function loadDemoFacts(userId: number, ticket: string): Promise<GuardianFa
   };
 }
 
-export function loadGuardianFacts(venue: GuardianVenue, userId: number, ticket: string): Promise<GuardianFacts | null> {
-  return venue === "LIVE" ? loadLiveFacts(userId, ticket) : loadDemoFacts(userId, ticket);
+export function loadGuardianFacts(venue: GuardianVenue, userId: number, ticket: string,
+  account?: BrokerAccountRef | null): Promise<GuardianFacts | null> {
+  return venue === "LIVE" ? loadLiveFacts(userId, ticket, account) : loadDemoFacts(userId, ticket);
 }
 
 // ── Correction: a governed modify through the venue's own queue ─────────────
@@ -232,21 +259,41 @@ export const submitGovernedStop: CorrectionSubmitter = async (venue, userId, g, 
   const { guardianRestoreStop } = await import("./manage.js");
   return guardianRestoreStop({
     ruleId: "position-protection", userId,
-    position: { venue, ticket: g.ticket, symbol: g.symbol, side: g.side, lots: g.lots },
+    position: { venue, ticket: g.ticket, symbol: g.symbol, side: g.side, lots: g.lots, positionRowId: g.positionRowId },
     stopLoss, takeProfit, sourcePage: GUARDIAN_SOURCE,
   });
 };
 
 // ── Audit ───────────────────────────────────────────────────────────────────
 
-async function lastGuardianEvent(userId: number, venue: GuardianVenue, ticket: string) {
+async function lastGuardianEvent(userId: number, venue: GuardianVenue, ticket: string, positionRowId: number | null | undefined) {
   const [row] = await db.select().from(userRiskEventsTable).where(and(
     eq(userRiskEventsTable.userId, userId),
     eq(userRiskEventsTable.eventType, GUARDIAN_EVENT),
     sql`${userRiskEventsTable.details}->>'venue' = ${venue}`,
     sql`${userRiskEventsTable.details}->>'ticket' = ${ticket}`,
+    // Events from before the row was recorded still count for their ticket.
+    positionRowId == null ? undefined
+      : sql`coalesce(${userRiskEventsTable.details}->'governed'->>'positionRowId', ${String(positionRowId)}) = ${String(positionRowId)}`,
   )).orderBy(desc(userRiskEventsTable.id)).limit(1);
   return row ?? null;
+}
+
+/** Risk is, or may be, above what was governed: the trader must hear it whatever is muted. */
+const UNPROTECTED: readonly GuardianFinding[] = ["STOP_MISSING", "STOP_WIDENED", "SIDE_MISMATCH", "SIZE_EXCEEDED"];
+
+/** One alert per position and state, so no other warning can swallow it. */
+function guardianNotice(args: { venue: GuardianVenue; ticket: string; positionRowId: number | null | undefined;
+  assessment: GuardianAssessment; escalate: boolean; failed: boolean }): RiskEventNotice {
+  const critical = args.failed || (args.escalate && args.assessment.findings.some((f) => UNPROTECTED.includes(f)));
+  return {
+    notificationType: GUARDIAN_EVENT,
+    severity: critical ? "critical" : "warning",
+    title: critical ? "Open position needs your decision"
+      : args.escalate ? "Open position could not be verified" : "Position Guardian is restoring a stop",
+    key: [GUARDIAN_EVENT, args.venue, args.positionRowId ?? args.ticket, stateKey(args.assessment),
+      args.failed ? "refused" : args.escalate ? "escalated" : "correcting"].join(":"),
+  };
 }
 
 const stateKey = (a: GuardianAssessment) => `${a.action}:${a.findings.join(",")}`;
@@ -258,11 +305,13 @@ export interface ReconcileOptions {
   trigger: "fill" | "snapshot" | "sweep" | "reconnect";
   /** Injected in tests; defaults to the venue's governed queue. */
   submit?: CorrectionSubmitter;
+  /** LIVE: the account the ticket is on (the reporting bridge, or the stored row). */
+  account?: BrokerAccountRef | null;
 }
 
 export async function reconcilePosition(venue: GuardianVenue, userId: number, ticket: string,
   opts: ReconcileOptions): Promise<GuardianRunResult | null> {
-  const facts = await loadGuardianFacts(venue, userId, ticket);
+  const facts = await loadGuardianFacts(venue, userId, ticket, opts.account);
   if (!facts) return null; // opened outside ARX: not governed, not ours to correct
   const now = opts.now ?? new Date();
   const assessment = assessProtection(facts.governed, facts.broker, {
@@ -290,7 +339,7 @@ export async function reconcilePosition(venue: GuardianVenue, userId: number, ti
   // of state; an unchanged healthy or waiting state is re-recorded at most
   // every 15 minutes so a snapshot every few seconds does not flood the trail.
   let auditEventId: number | null = null;
-  const prev = await lastGuardianEvent(userId, venue, ticket);
+  const prev = await lastGuardianEvent(userId, venue, ticket, facts.governed.positionRowId);
   const prevKey = (prev?.details as Record<string, unknown> | null)?.["state"];
   // After a bridge reconnect every governed position is re-recorded once.
   const quiet = opts.trigger !== "reconnect" && !escalate && !correction.attempted && prev != null && prevKey === stateKey(assessment)
@@ -303,6 +352,7 @@ export async function reconcilePosition(venue: GuardianVenue, userId: number, ti
         severity: escalate ? "critical" : correction.attempted ? "warning" : "info",
         decision: escalate || correction.attempted ? "warning" : "pass",
         reason,
+        notice: guardianNotice({ venue, ticket, positionRowId: facts.governed.positionRowId, assessment, escalate, failed }),
         details: {
           source: "position_guardian", venue, ticket, trigger: opts.trigger, state: stateKey(assessment),
           findings: assessment.findings, action: assessment.action, escalated: escalate,
@@ -323,10 +373,17 @@ export async function reconcilePosition(venue: GuardianVenue, userId: number, ti
 export async function reconcileOpenPositions(venue: GuardianVenue, userId: number,
   opts: ReconcileOptions): Promise<GuardianRunResult[]> {
   // EXPOSURE: LIVE excludes closed and operator-reconciled rows; DEMO excludes CLOSED.
-  const tickets = (await readOpenPositions({ userId, venue, basis: "EXPOSURE" })).map((p) => p.ticket);
   const out: GuardianRunResult[] = [];
-  for (const t of new Set(tickets.filter((x): x is string => typeof x === "string" && x.length > 0))) {
-    const r = await reconcilePosition(venue, userId, t, opts);
+  const seen = new Set<string>();
+  for (const p of await readOpenPositions({ userId, venue, basis: "EXPOSURE" })) {
+    if (typeof p.ticket !== "string" || p.ticket.length === 0) continue;
+    // Every LIVE row is its own position, even when two share a ticket.
+    const key = p.venue === "LIVE" ? String(p.id) : p.ticket;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const account = p.venue === "LIVE"
+      ? { bridgeConnectionId: p.row.bridgeConnectionId, accountLogin: p.row.accountLogin, brokerServer: p.row.brokerServer } : null;
+    const r = await reconcilePosition(venue, userId, p.ticket, { ...opts, account });
     if (r) out.push(r);
   }
   return out;
@@ -359,10 +416,10 @@ export function takeReconnect(venue: GuardianVenue, userId: number): boolean {
 
 /** Fire-and-forget hook for fill and snapshot handlers; never throws. */
 export function scheduleGuardian(venue: GuardianVenue, userId: number, ticket: string | null,
-  trigger: ReconcileOptions["trigger"]): void {
+  trigger: ReconcileOptions["trigger"], account?: BrokerAccountRef | null): void {
   void (async () => {
     try {
-      if (ticket) await reconcilePosition(venue, userId, ticket, { trigger });
+      if (ticket) await reconcilePosition(venue, userId, ticket, { trigger, account });
       else await reconcileOpenPositions(venue, userId, { trigger: trigger === "snapshot" && takeReconnect(venue, userId) ? "reconnect" : trigger });
     } catch (err) {
       logger.warn({ err, venue, userId, ticket, trigger }, "position guardian run failed");

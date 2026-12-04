@@ -16,6 +16,7 @@
 //   rejects), the cycle locks in CLOSE_FAILED_MANUAL_REQUIRED — we never
 //   retry. An operator must use /resolve to acknowledge.
 
+import { findLivePositionByTicket } from "../positions/livePositionByTicket.js";
 import { isHeartbeatAgeMsFresh, MT5_HEARTBEAT_FRESH_BELOW_SECONDS } from "../brokerHub/freshness.js";
 import { livePositionLedger, livePositionColumns } from "../positions/ledger.js";
 import { selectLiveOpenPositions } from "../positions/openPositions.js";
@@ -41,7 +42,8 @@ import { computeRealizedPnlUsd } from "./realizedPnl.js";
 import { resolveContractSize, resolveQuoteToAccountFx } from "../mt5/contractSize.js";
 import { getAccountCurrency } from "./accountCurrency.js";
 import { resolveLiveCloseConfirmation, hasCloseErrorReason } from "./closeConfirmation.js";
-import { liveBrokerExecutionEnabled, resolveLiveBrokerExecutionEnabledAsync } from "./phaseBConfig.js";
+import { resolveLiveBrokerExecutionEnabledAsync } from "./phaseBConfig.js";
+import { venueTradingVerdict } from "../safety/tradingHalt.js";
 import { logger } from "../logger.js";
 
 const PINNED_SYMBOL = "EURUSD" as const;
@@ -105,13 +107,22 @@ export async function runPrecheck(userId: number): Promise<{
 
   // 1. master switch
   const masterAsync = await resolveLiveBrokerExecutionEnabledAsync().catch(() => false);
-  const masterOk = liveBrokerExecutionEnabled() || masterAsync === true;
+  // Dispatch gate 1 reads the server env AND the operator arm; the env alone is not it.
+  const masterOk = masterAsync === true;
   checks.push({
     key: "master_switch_on",
     ok: masterOk,
     detail: masterOk
-      ? "ARX_LIVE_BROKER_EXECUTION_ENABLED resolves to true"
-      : "ARX_LIVE_BROKER_EXECUTION_ENABLED is OFF — flip server env + operator switch to true",
+      ? "ARX_LIVE_BROKER_EXECUTION_ENABLED is set and an operator armed live execution"
+      : "ARX_LIVE_BROKER_EXECUTION_ENABLED is OFF or no operator has armed live execution — both are needed",
+  });
+
+  // 1b. the platform venue, the stops and the broker's operator controls, as dispatch enforces them
+  const venue = await venueTradingVerdict({ userId, venue: "LIVE", ifMissing: "fail_closed" });
+  checks.push({
+    key: "live_venue_allows_entries",
+    ok: venue.allowed,
+    detail: venue.allowed ? "the live venue is open and nothing holds new live entries" : venue.reasons.join(" "),
   });
 
   // 2. armed + 3. kill switch
@@ -482,10 +493,8 @@ export async function advanceCycle(args: { userId: number; cycleId: string }): P
     const openTicket = update.openBrokerTicket ?? row.openBrokerTicket;
     if (openTicket) {
       // position detected?
-      const [pos] = await livePositionLedger.read({
-        where: and(eq(livePositionColumns.userId, args.userId), eq(livePositionColumns.brokerTicket, openTicket)),
-        limit: 1,
-      });
+      const found = await findLivePositionByTicket({ userId: args.userId, ticket: openTicket });
+      const pos = found.ok ? found.row : null;
       if (pos && !row.positionDetectedAt) {
         update.positionDetectedAt = pos.lastSyncedAt ?? now;
         changed = true;
@@ -564,16 +573,8 @@ export async function advanceCycle(args: { userId: number; cycleId: string }): P
       // reason — INDEPENDENT of the retcode value. A phantom close must never
       // mark the cycle COMPLETED / surface to the user as "executed".
       const openTicket = update.openBrokerTicket ?? row.openBrokerTicket;
-      const closePosRows = openTicket
-        ? await livePositionLedger.select(
-          { closedAt: livePositionColumns.closedAt },
-          {
-            where: and(eq(livePositionColumns.userId, args.userId), eq(livePositionColumns.brokerTicket, openTicket)),
-            limit: 1,
-          },
-        )
-        : [];
-      const closePos = closePosRows[0];
+      const closeFound = openTicket ? await findLivePositionByTicket({ userId: args.userId, ticket: openTicket }) : null;
+      const closePos = closeFound?.ok ? closeFound.row : null;
       const closeEvidence = resolveLiveCloseConfirmation({
         positionClosedAt: closePos?.closedAt ?? null,
         commandStatus: close.status,

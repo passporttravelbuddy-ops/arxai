@@ -26,7 +26,8 @@ import {
   bridgeV2ConfigTable,
   bridgeV2EventsTable,
 } from "@workspace/db";
-import { and, desc, eq, isNull, or, sql } from "drizzle-orm";
+import { and, desc, eq, isNull, sql } from "drizzle-orm";
+import { hasIntactCommandSignature } from "../security/commandIntegrity.js";
 import { resolveLiveBrokerExecutionEnabledAsync } from "../live/phaseBConfig.js";
 
 // ── Config manifest the EA pulls ────────────────────────────────────────────
@@ -115,18 +116,14 @@ export interface BridgeV2EaCommand {
   confirmedByUser: boolean;
 }
 
-// Map the only two arx_live_commands types the v2 kernel whitelists. Anything
-// else (pending orders, SL/TP modify) is intentionally NOT projected — the EA
-// would reject it anyway, and serving it would be dishonest.
+// The only arx_live_commands type this channel serves. Everything else stays on
+// the mailbox mirror. Closes are withheld on purpose: the v2 kernel closes the
+// whole position whatever volume is asked for, a close's target ticket lives in
+// the payload rather than the column this projection reads, and the mirror
+// delivers the same close. Automated (target-bound) management commands are
+// closes and modifies, so they are withheld with them.
 function mapCommandTypeToEaAction(commandType: string): BridgeV2EaAction | null {
-  switch (commandType) {
-    case "PLACE_LIVE_MARKET_ORDER":
-      return "OPEN_MARKET";
-    case "CLOSE_LIVE_POSITION":
-      return "CLOSE_POSITION";
-    default:
-      return null;
-  }
+  return commandType === "PLACE_LIVE_MARKET_ORDER" ? "OPEN_MARKET" : null;
 }
 
 // Read-project the dispatched-not-yet-resolved live commands for this bridge.
@@ -139,6 +136,9 @@ export async function listBridgeV2CommandsForEa(
   bridgeConnectionId: number | null,
   nowMs: number = Date.now(),
 ): Promise<BridgeV2EaCommand[]> {
+  // Bridge-binding invariant (same as live-commands-poll): a command stamped
+  // for bridge B goes to bridge B only, and an unstamped one to no bridge.
+  if (bridgeConnectionId == null) return [];
   const rows = await db
     .select()
     .from(arxLiveCommandsTable)
@@ -149,14 +149,8 @@ export async function listBridgeV2CommandsForEa(
         // Already served once (by this channel's claim, or by another
         // transport's pickup) — never projected again.
         isNull(arxLiveCommandsTable.pickedByEaAt),
-        // Scope to this bridge connection when known; tolerate legacy rows that
-        // never recorded a connection id.
-        bridgeConnectionId == null
-          ? sql`true`
-          : or(
-              eq(arxLiveCommandsTable.bridgeConnectionId, bridgeConnectionId),
-              isNull(arxLiveCommandsTable.bridgeConnectionId),
-            ),
+        eq(arxLiveCommandsTable.bridgeConnectionId, bridgeConnectionId),
+        eq(arxLiveCommandsTable.commandType, "PLACE_LIVE_MARKET_ORDER"),
       ),
     )
     .orderBy(arxLiveCommandsTable.createdAt)
@@ -172,6 +166,8 @@ export async function listBridgeV2CommandsForEa(
     const action = mapCommandTypeToEaAction(r.commandType);
     if (!action) continue;
     if (r.side !== "BUY" && r.side !== "SELL") continue;
+    // The row must still carry the content its authority signed.
+    if (!hasIntactCommandSignature(r)) continue;
 
     const createdSource = r.serverTimestamp ?? r.createdAt;
     out.push({

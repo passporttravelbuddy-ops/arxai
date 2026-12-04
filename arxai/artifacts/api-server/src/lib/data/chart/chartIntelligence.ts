@@ -92,6 +92,7 @@ export interface ChartCandleStats {
   range: number | null;
   body: number | null;
   avgRange: number | null;
+  nextMomentumRangeAbove?: number;
   atr: number | null;
 }
 
@@ -336,7 +337,13 @@ export function computeStats(closed: NormalizedChartCandle[]): ChartCandleStats 
   }
 
   const rangeWin = closed.slice(Math.max(0, n - RECENT_WINDOW));
-  const avgRange = mean(rangeWin.map((c) => c.high - c.low));
+  const ranges = rangeWin.map(c => c.high - c.low);
+  const avgRange = mean(ranges);
+  // The next range is itself part of the 20-bar mean. Solve x > M*(sum+x)/20
+  // using only the 19 closed ranges that will remain in that window.
+  const nextMomentumRangeAbove = ranges.length >= RECENT_WINDOW - 1
+    ? MOMENTUM_MULT * ranges.slice(1 - RECENT_WINDOW).reduce((sum, range) => sum + range, 0) / (RECENT_WINDOW - MOMENTUM_MULT)
+    : undefined;
 
   const atrWin = closed.slice(Math.max(0, n - (ATR_PERIOD + 1)));
   const trs: number[] = [];
@@ -367,8 +374,21 @@ export function computeStats(closed: NormalizedChartCandle[]): ChartCandleStats 
     range,
     body,
     avgRange: rangeWin.length > 0 ? avgRange : null,
+    ...(nextMomentumRangeAbove != null ? { nextMomentumRangeAbove } : {}),
     atr,
   };
+}
+
+/** Proximity to observed chart levels, shared by chart and scanner structure reads. */
+export function chartLevelProximity(state: ChartIntelligenceState) {
+  const { nearestSupport, nearestResistance } = state.marketUnderstanding.levels;
+  const levels = [nearestSupport, nearestResistance];
+  const atKeyLevel = state.fastFlags.nearRecentHigh || state.fastFlags.nearRecentLow ||
+    levels.some(level => level?.distancePct != null && Math.abs(level.distancePct) <= 0.25);
+  const { lastClose, atr } = state.candleStats;
+  const distances = levels.flatMap(level => lastClose != null && level?.price != null ? [Math.abs(lastClose - level.price)] : []);
+  const distanceToSrAtr = atr != null && atr > 0 && distances.length ? Math.min(...distances) / atr : null;
+  return { atKeyLevel, distanceToSrAtr };
 }
 
 function computeFastFlags(
@@ -489,13 +509,14 @@ export async function buildChartIntelligenceState(
   symbol: string,
   timeframe: ChartTimeframe,
   limit: number,
+  acceptsCachedState?: (state: ChartIntelligenceState) => boolean,
 ): Promise<ChartIntelligenceState> {
   // Keyed by whose series this is (lib/data/feedScope.ts): the chart, the AI
   // read and the scanner of one trader share an entry; two traders never do.
   const cacheKey = `${symbol}|${timeframe}|${limit}|${feedScopeCacheKey(await currentFeedScopeBridge())}`;
   const now = Date.now();
   const cached = cache.get(cacheKey);
-  if (cached && cached.expiresAt > now) {
+  if (cached && cached.expiresAt > now && (!acceptsCachedState || acceptsCachedState(cached.state))) {
     return cached.state;
   }
 
@@ -515,7 +536,9 @@ export async function buildChartIntelligenceState(
   // ── Market Understanding Engines (deterministic, candle-only) ───────────
   // Engine 2's level personality folds in remembered market events. The read
   // is defensive (returns [] on any error) so the hot path is never blocked.
-  const remembered = await getRecentChartEvents(truth.symbol, timeframe);
+  const remembered = latestClosedCandle
+    ? await getRecentChartEvents(truth.symbol, timeframe, new Date(latestClosedCandle.closeTime))
+    : [];
 
   const trend = computeTrendRegime(closed);
   const levelsResult = computeLevelPersonality(

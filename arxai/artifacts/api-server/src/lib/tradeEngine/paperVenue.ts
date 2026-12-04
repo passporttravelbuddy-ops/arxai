@@ -1,3 +1,4 @@
+import { checkedPaperBracketQuote } from "./publicPaperBrackets.js";
 // PAPER venue of the Trade Engine pipeline (lib/tradeEngine/pipeline.ts).
 //
 // The paper simulator book (paper_orders) used to be written straight from
@@ -30,14 +31,15 @@
 // check-single-paper-book holds the line.
 
 import {
-  db, paperAccountsTable, paperOrdersTable, paperTradeEventsTable, vaultEventsTable,
+  db, paperAccountsTable, paperOrdersTable, paperExecutionsTable, paperTradeEventsTable, vaultEventsTable,
 } from "@workspace/db";
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, eq, isNull, lte, sql } from "drizzle-orm";
 import { appendAuditInTransaction, type AuditTransaction } from "../auditVault.js";
 import { paperEntryPolicyReason } from "../safety/entryPolicy.js";
 import { readPaperEntryPosture } from "../safety/platformSwitches.js";
 import {
-  getMockPrice, isMarketPricedPaperOrder, MARKET_PRICED_SIMULATED_OPEN, simulatorExitLevel,
+  getMockPrice, isMarketPricedPaperOrder, MARKET_PRICED_SIMULATED_OPEN, crossedPaperLevel,
+  paperExitQuote, validPaperOpenBracket,
 } from "./paperMark.js";
 import { runAutoDebrief } from "../autoDebriefService.js";
 import { enforcePreTradeRisk, type EnforceResult } from "../riskGovernor/enforce.js";
@@ -67,10 +69,15 @@ export type PaperRefusal =
   | { ok: false; reason: "PAPER_ACCOUNT_NOT_FOUND" }
   | { ok: false; reason: "PAPER_ORDER_NOT_FOUND" }
   | { ok: false; reason: "PAPER_ORDER_NOT_OPEN" }
+  | { ok: false; reason: "PAPER_ORDER_CHANGED" | "PAPER_EXIT_ALREADY_REACHED" }
   | { ok: false; reason: "INVALID_SLTP_GEOMETRY"; entryPrice?: number }
+  | { ok: false; reason: "LIMIT_PRICE_NOT_REACHED"; entryPrice: number }
   | { ok: false; reason: "RISK_GOVERNOR_BLOCK"; primaryReason: string | null; blockedBy: string[]; auditEventId: number | null };
 
 export type PaperResult = { ok: true; order: PaperOrderRow | null; replayed?: boolean } | PaperRefusal;
+
+type PaperExecutionInsert = Omit<typeof paperExecutionsTable.$inferInsert, "orderId">;
+type BookedPaperOrder = { ok: true; order: PaperOrderRow; execution?: typeof paperExecutionsTable.$inferSelect; replayed?: boolean };
 
 export interface PaperOpenArgs {
   userId: number;
@@ -105,6 +112,13 @@ export interface PaperOpenArgs {
 async function recordPaperOutcome(tx: AuditTransaction, order: PaperOrderRow, eventType: string, message: string | null, riskId?: number | null,
   extra: Record<string, unknown> = {},
 ) {
+  if (order.decisionId != null && (eventType === "CLOSED_MANUAL" || eventType === "CLOSED_TP" || eventType === "CLOSED_SL")) {
+    const sign = paperMoveSign(order.direction, order.entryPrice, order.exitPrice!);
+    const status = eventType === "CLOSED_MANUAL" ? "PAPER_CLOSED_MANUAL"
+      : sign > 0 ? "PAPER_CLOSED_WIN" : sign < 0 ? "PAPER_CLOSED_LOSS" : "PAPER_CLOSED_BREAK_EVEN";
+    await tx.update(paperExecutionsTable).set({ status, updatedAt: new Date() })
+      .where(and(eq(paperExecutionsTable.orderId, order.id), eq(paperExecutionsTable.decisionId, order.decisionId)));
+  }
   if (message != null) await tx.insert(paperTradeEventsTable).values({ userId: order.userId, paperOrderId: order.id, eventType, message });
   const kind = eventType === "UPDATED" ? "PAPER_ORDER_UPDATED"
     : eventType === "CANCELLED" ? "PAPER_ORDER_CANCELLED" : "PAPER_ORDER_CLOSED";
@@ -261,22 +275,17 @@ export function describePaperValuation(a: { openOrders: number; openPricedBySimu
     : a.openPricedBySimulator === 0 ? "MARKET_QUOTE"
     : a.openPricedBySimulator === a.openOrders ? "SIMULATOR" : "MIXED";
   const parts: string[] = [];
-  // Stops and targets of simulator-priced orders are checked against the
-  // synthetic price here, and also against market data by the paper execution
-  // monitor whenever it runs (paperExecutionMonitor.runPaperMonitor scans every
-  // open order), so either can trigger them. Both book the exit at the order's
-  // own stop or target level, not at the price that triggered it.
-  const settledBy = "Stops and targets are checked against that price, and also against market data by the paper execution monitor when it runs; either way a stop or target is booked at the order's stop or target level.";
+  const settledBy = "Simulator stops and targets settle at the crossed level. Market-priced positions close at the observed bid for a long or ask for a short.";
   if (priceSource === "SIMULATOR") {
     parts.push(`${a.openOrders === 1 ? "The open order is" : `All ${a.openOrders} open orders are`} valued at the simulator's synthetic price (generated, not a market quote). ${settledBy}`);
   } else if (priceSource === "MIXED") {
     parts.push(`${a.openPricedBySimulator} of ${a.openOrders} open orders are valued at the simulator's synthetic price (generated, not a market quote), the rest at a current market quote. ${settledBy}`);
   } else if (priceSource === "MARKET_QUOTE") {
-    parts.push(`Open orders are valued at a current market quote.`);
+    parts.push(`Open orders use the observed bid for a long or ask for a short.`);
   }
   if (a.closedSimulatorPriced > 0) {
     const one = a.closedSimulatorPriced === 1;
-    parts.push(`${a.closedSimulatorPriced} closed order${one ? " was" : "s were"} opened at the simulator's synthetic price, not a market quote, so the balance includes synthetic results. A stop or target exit may have been triggered by the simulator's price or by market data (the paper execution monitor) and is booked at the stop or target level; a trader's close is booked at the simulator's price, and an EE manual close at a market price or the price given with the close request; the order does not record which path closed it.`);
+    parts.push(`${a.closedSimulatorPriced} closed order${one ? " was" : "s were"} opened at the simulator's synthetic price, not a market quote, so the balance includes synthetic results. Historical orders may have used a different exit price source. The stored exit price determines each recorded result.`);
   }
   parts.push(`Figures are simulated USD, not money in a broker account: P&L is sized in USD from the instrument's contract size; an amount that could not be sized counts at the paper risk model (price move × lots × ${PAPER_SIMULATOR_PNL_MULTIPLIER}), not a measured amount, except that a closed trade that won is not added to the balance and an open position in profit is not added to equity. Orders closed before every paper close was sized this way keep the figure stored then (price move × lots × ${PAPER_SIMULATOR_PNL_MULTIPLIER} for every symbol), so an older balance can mix the two scales. Margin is lots × ${PAPER_SIMULATOR_MARGIN_PER_LOT.toLocaleString("en-US")}, not a broker margin.`);
   return {
@@ -334,7 +343,7 @@ export async function markToMarket(accountId: number): Promise<(PaperAccountRow 
     if (!isMarketPriced(o)) continue;
     const quote = await currentQuote(o.symbol);
     if (!quote.ok) return null;
-    prices.set(o.id, o.direction === "BUY" ? quote.bid : quote.ask);
+    prices.set(o.id, paperExitQuote(o.direction, quote));
   }
   let unrealized = 0;
   let margin = 0;
@@ -356,17 +365,18 @@ export async function markToMarket(accountId: number): Promise<(PaperAccountRow 
     // uses Build DD market data). Mark-to-market must NOT auto-close them
     // with mock prices — refresh unrealized P&L only from a real quote.
     const eeOwned = isMarketPriced(o);
-    const exit = eeOwned ? null : simulatorExitLevel(o, px);
+    const exit = eeOwned ? null : crossedPaperLevel(o, px);
     const hit: "TP" | "SL" | null = exit?.hit ?? null;
     if (exit && hit) {
       const exitPx = exit.level;
       const r = await sized(o, exitPx);
       const status = hit === "SL" ? "CLOSED_SL" : "CLOSED_TP";
-      await settlePaperOrder({
-        order: o, status, exitPrice: exitPx, pnl: r.amount ?? 0,
+      const settled = await settlePaperOrder({
+        order: o, status, triggerLevel: exit.level, exitPrice: exitPx, pnl: r.amount ?? 0,
         eventMessage: o.userId == null ? null
           : `${SIMULATED_TAG} ${hit} hit at ${exitPx.toFixed(5)} on the simulator's synthetic price (not a market quote), ${r.amount != null ? `P&L ${r.amount.toFixed(2)}` : notSizedText(r)}`,
       });
+      if (!settled) return null; // A concurrent close or bracket change invalidated this account snapshot.
       // (BB) Closed-loop auto-debrief on SL/TP close. Best-effort, idempotent.
       runAutoDebrief(o.id, { triggeredBy: "mark_to_market" })
         .catch(() => { /* non-fatal: never break mark-to-market */ });
@@ -428,8 +438,8 @@ export async function markToMarket(accountId: number): Promise<(PaperAccountRow 
  * the shared row lock, so a committed mode change cannot be missed at booking.
  */
 async function bookPaperOrder(values: typeof paperOrdersTable.$inferInsert, risk: EnforceResult,
-  message: string | null, extra: Record<string, unknown> = {},
-): Promise<{ ok: true; order: PaperOrderRow; replayed?: boolean } | PaperFillBlocked> {
+  message: string | null, extra: Record<string, unknown> = {}, execution?: PaperExecutionInsert,
+): Promise<BookedPaperOrder | PaperFillBlocked> {
   if (!risk.allowed || risk.auditEventId == null) return { ok: false, reason: "RISK_GOVERNOR_BLOCK", risk };
   return db.transaction(async tx => {
     await tx.execute(sql`SET LOCAL lock_timeout = '3s'`);
@@ -452,17 +462,21 @@ async function bookPaperOrder(values: typeof paperOrdersTable.$inferInsert, risk
       if (!prior) throw new Error("paper order insert returned no row");
       return { ok: true, order: prior, replayed: true };
     }
+    // The unique decision receipt and its order must appear together, including on retries.
+    const [receipt] = execution
+      ? await tx.insert(paperExecutionsTable).values({ ...execution, orderId: order.id }).returning()
+      : [];
     if (message != null) await tx.insert(paperTradeEventsTable).values({ userId: order.userId, paperOrderId: order.id, eventType: "PLACED", message });
     const linkedDecisionId = `risk:${risk.auditEventId}`;
     const payload = { ...extra, userId: order.userId, orderId: order.id, linkedTradeId: String(order.id), linkedDecisionId,
       entityType: "paper_order", accountId: order.paperAccountId, symbol: order.symbol, direction: order.direction, lotSize: order.lotSize,
-      simulated: true, disclaimer: SIMULATED_TAG };
+      entryPrice: order.entryPrice, initialStopLoss: order.stopLoss, simulated: true, disclaimer: SIMULATED_TAG };
     await tx.insert(vaultEventsTable).values({ kind: "PAPER_ORDER_PLACED", source: "SYSTEM", severity: "INFO", truthDomain: "EXECUTION",
       summary: "Paper order booked", payload, symbol: order.symbol, linkedTradeId: String(order.id), linkedDecisionId,
       operationalMode: posture.operationalMode, globalState: posture.globalState, generatedAtIso: new Date().toISOString() });
     await appendAuditInTransaction(tx, { eventType: "PAPER_ORDER_PLACED", source: "SYSTEM", severity: "INFO",
       systemMode: posture.operationalMode, globalState: posture.globalState, payload });
-    return { ok: true, order };
+    return { ok: true, order, ...(receipt && { execution: receipt }) };
   });
 }
 
@@ -478,18 +492,25 @@ export async function openPaperOrder(a: PaperOpenArgs): Promise<PaperResult> {
   const nowMs = Date.now();
   const q = a.quote ?? null;
   const marketPx = q ? (a.side === "BUY" ? q.ask : q.bid) : getMockPrice(a.symbol, nowMs);
-  // A quoted open is always a market fill at the quote, never at a caller price.
-  const px = q ? marketPx : a.entryPrice ?? marketPx;
-  // Validate SL/TP geometry to refuse malformed paper orders.
-  const slOk = a.side === "BUY" ? a.stopLoss < px   : a.stopLoss > px;
-  const tpOk = a.side === "BUY" ? a.takeProfit > px : a.takeProfit < px;
-  if (!slOk || !tpOk) return { ok: false, reason: "INVALID_SLTP_GEOMETRY", entryPrice: px };
+  // Every open is a fill at the market price, never at a caller price: the
+  // ledger values it at the same market a moment later, so a caller price away
+  // from it would book a profit nobody traded. A limit fills only when the
+  // market is already at its price or better (the book holds no resting orders).
+  const px = marketPx;
+  if (!q && a.orderType === "LIMIT" && a.entryPrice != null
+    && (a.side === "BUY" ? marketPx > a.entryPrice : marketPx < a.entryPrice)) {
+    return { ok: false, reason: "LIMIT_PRICE_NOT_REACHED", entryPrice: marketPx };
+  }
+  const exitPx = q ? paperExitQuote(a.side, q) : px;
+  if (!validPaperOpenBracket(a.side, a.stopLoss, a.takeProfit, px, exitPx)) {
+    return { ok: false, reason: "INVALID_SLTP_GEOMETRY", entryPrice: px };
+  }
   // Pre-trade Risk Governor: the same rules a live order faces, priced
   // against the paper simulator's market.
   const risk = await enforcePreTradeRisk({
     userId: a.userId, venue: "PAPER", origin: a.origin ?? "manual", action: "OPEN",
     symbol: a.symbol, side: a.side, lots: a.lots,
-    entryPrice: q ? null : a.entryPrice, stopLoss: a.stopLoss, takeProfit: a.takeProfit,
+    entryPrice: null, stopLoss: a.stopLoss, takeProfit: a.takeProfit,
     ...(a.intentRef ? { intentRef: a.intentRef } : {}),
   }, {
     paperAccountId: a.paperAccountId,
@@ -521,6 +542,13 @@ export async function openPaperOrder(a: PaperOpenArgs): Promise<PaperResult> {
   return { ok: true, order };
 }
 
+async function currentOrderQuote(order: PaperOrderRow): ReturnType<typeof currentQuote> {
+  if (isMarketPriced(order)) return checkedPaperBracketQuote(order, await currentQuote(order.symbol));
+  const at = new Date();
+  const price = getMockPrice(order.symbol, at.getTime());
+  return { ok: true, bid: price, ask: price, at, source: "paper_simulator_price" };
+}
+
 /** Move the stop and/or target of an open paper order (an omitted field keeps its value). */
 export async function modifyPaperOrder(a: {
   userId: number; orderId: number; stopLoss?: number | null; takeProfit?: number | null; caller: string;
@@ -531,15 +559,31 @@ export async function modifyPaperOrder(a: {
   const next = {
     stopLoss: a.stopLoss ?? cur.stopLoss,
     takeProfit: a.takeProfit ?? cur.takeProfit,
-    updatedAt: new Date(),
   };
-  const slOk = cur.direction === "BUY" ? next.stopLoss < cur.entryPrice   : next.stopLoss > cur.entryPrice;
-  const tpOk = cur.direction === "BUY" ? next.takeProfit > cur.entryPrice : next.takeProfit < cur.entryPrice;
-  if (!slOk || !tpOk) return { ok: false, reason: "INVALID_SLTP_GEOMETRY" };
-  // Position Guardian: a stop may be tightened freely, but widening it is
-  // checked against the trader's per-trade loss limit.
-  const nowMs = Date.now();
-  const marketPx = getMockPrice(cur.symbol, nowMs);
+  const quote = await currentOrderQuote(cur);
+  if (!quote.ok || (isMarketPriced(cur) && (quote.at < cur.openedAt || quote.at < cur.updatedAt))) {
+    return { ok: false, reason: "NO_VALID_PRICE_SOURCE" };
+  }
+  const exitPx = paperExitQuote(cur.direction, quote);
+  const crossed = crossedPaperLevel(cur, exitPx);
+  if (crossed) {
+    const fill = isMarketPriced(cur) ? exitPx : crossed.level;
+    const sized = await sizePaperOrderPnl(cur, fill);
+    const resultText = sized.amount != null ? `P&L ${sized.amount.toFixed(2)}` : notSizedText(sized);
+    const settled = await settlePaperOrder({
+      order: cur, status: crossed.hit === "SL" ? "CLOSED_SL" : "CLOSED_TP",
+      triggerLevel: crossed.level, triggerObservedAt: isMarketPriced(cur) ? quote.at : undefined, exitQuote: isMarketPriced(cur) ? quote : undefined, exitPrice: fill, pnl: sized.amount ?? 0,
+      eventMessage: `${SIMULATED_TAG} ${crossed.hit} reached before bracket change at ${fill} (${quote.source}), ${resultText}`,
+    });
+    if (!settled) return { ok: false, reason: "PAPER_ORDER_CHANGED" };
+    await markToMarket(cur.paperAccountId);
+    runAutoDebrief(cur.id, { triggeredBy: "mark_to_market" }).catch(() => {});
+    return { ok: false, reason: "PAPER_EXIT_ALREADY_REACHED" };
+  }
+  const validBracket = cur.direction === "BUY"
+    ? next.stopLoss < exitPx && exitPx < next.takeProfit
+    : next.takeProfit < exitPx && exitPx < next.stopLoss;
+  if (!validBracket) return { ok: false, reason: "INVALID_SLTP_GEOMETRY" };
   const risk = await enforcePreTradeRisk({
     userId: a.userId, venue: "PAPER", origin: "manual", action: "MODIFY",
     symbol: cur.symbol, side: cur.direction as "BUY" | "SELL", lots: cur.lotSize,
@@ -547,17 +591,21 @@ export async function modifyPaperOrder(a: {
     position: { entryPrice: cur.entryPrice, stopLoss: cur.stopLoss },
   }, {
     paperAccountId: cur.paperAccountId,
-    facts: { quote: { bid: marketPx, ask: marketPx, at: new Date(nowMs), source: "paper_simulator_price" } },
+    facts: { quote },
     auditContext: { caller: a.caller, orderId: a.orderId },
   });
   if (!risk.allowed) return governorRefusal(risk);
   const updated = await db.transaction(async tx => {
-    const [order] = await tx.update(paperOrdersTable).set(next)
-      .where(and(eq(paperOrdersTable.id, a.orderId), eq(paperOrdersTable.userId, a.userId), eq(paperOrdersTable.status, "OPEN"))).returning();
+    const [order] = await tx.update(paperOrdersTable).set({ ...next, updatedAt: sql`clock_timestamp() AT TIME ZONE 'UTC'` })
+      .where(and(eq(paperOrdersTable.id, a.orderId), eq(paperOrdersTable.userId, a.userId), eq(paperOrdersTable.status, "OPEN"),
+        eq(paperOrdersTable.stopLoss, cur.stopLoss), eq(paperOrdersTable.takeProfit, cur.takeProfit))).returning();
     if (order) await recordPaperOutcome(tx, order, "UPDATED", `${SIMULATED_TAG} SL→${next.stopLoss} TP→${next.takeProfit}`, risk.auditEventId);
     return order;
   });
-  if (!updated) return { ok: false, reason: "PAPER_ORDER_NOT_OPEN" };
+  if (!updated) {
+    const latest = await ownPaperOrder(a.orderId, a.userId);
+    return { ok: false, reason: latest?.status === "OPEN" ? "PAPER_ORDER_CHANGED" : "PAPER_ORDER_NOT_OPEN" };
+  }
   await markToMarket(cur.paperAccountId);
   return { ok: true, order: await ownPaperOrder(a.orderId, a.userId) };
 }
@@ -567,19 +615,18 @@ export async function closePaperOrder(a: { userId: number; orderId: number; call
   const cur = await ownPaperOrder(a.orderId, a.userId);
   if (!cur) return { ok: false, reason: "PAPER_ORDER_NOT_FOUND" };
   if (cur.status !== "OPEN") return { ok: false, reason: "PAPER_ORDER_NOT_OPEN" };
-  const realPriced = isMarketPriced(cur);
-  const quote = realPriced ? await currentQuote(cur.symbol) : null;
-  if (quote && !quote.ok) return { ok: false, reason: "NO_VALID_PRICE_SOURCE" };
-  const exitPx = quote?.ok ? (cur.direction === "BUY" ? quote.bid : quote.ask) : getMockPrice(cur.symbol, Date.now());
-  const priceSource = quote?.ok ? quote.source : "paper_simulator_price";
+  const quote = await currentOrderQuote(cur);
+  if (!quote.ok) return { ok: false, reason: "NO_VALID_PRICE_SOURCE" };
+  const exitPx = paperExitQuote(cur.direction, quote);
+  const priceSource = quote.source;
   const risk = await enforcePreTradeRisk({
     userId: a.userId, venue: "PAPER", origin: "manual", action: "CLOSE",
     symbol: cur.symbol, side: cur.direction as "BUY" | "SELL", lots: cur.lotSize,
     intentRef: `paper_close:${a.orderId}`,
   }, {
     paperAccountId: cur.paperAccountId,
-    facts: { quote: { bid: exitPx, ask: exitPx, at: quote?.ok ? quote.at : new Date(), source: priceSource } },
-    auditContext: { caller: a.caller, orderId: a.orderId, priceSource, quoteAt: quote?.ok ? quote.at.toISOString() : null },
+    facts: { quote },
+    auditContext: { caller: a.caller, orderId: a.orderId, priceSource, quoteAt: isMarketPriced(cur) ? quote.at.toISOString() : null },
   });
   if (!risk.allowed) return governorRefusal(risk);
   const r = await sizePaperOrderPnl(cur, exitPx);
@@ -591,7 +638,9 @@ export async function closePaperOrder(a: { userId: number; orderId: number; call
     if (order) await recordPaperOutcome(tx, order, "CLOSED_MANUAL", r.amount != null
       ? `${SIMULATED_TAG} closed @ ${exitPx.toFixed(5)}, P&L ${r.amount.toFixed(2)} (${priceSource})`
       : `${SIMULATED_TAG} closed @ ${exitPx.toFixed(5)} (${priceSource}), ${notSizedText(r)}`,
-      risk.auditEventId, { pnl: r.amount, manual: true, ...(r.amount == null ? { pnlUnavailableReason: r.unavailableReason } : {}) });
+      risk.auditEventId, { pnl: r.amount, manual: true,
+        ...(isMarketPriced(cur) ? { exitQuote: { bid: quote.bid, ask: quote.ask, at: quote.at.toISOString(), source: quote.source } } : {}),
+        ...(r.amount == null ? { pnlUnavailableReason: r.unavailableReason } : {}) });
     return order;
   });
   if (!closed) return { ok: false, reason: "PAPER_ORDER_NOT_OPEN" };
@@ -634,6 +683,7 @@ export interface PaperFillOpenArgs {
   auditContext: Record<string, unknown>;
   /** The PLACED event message; null writes no event (the QA fixture never did). */
   placedMessage: string | null;
+  execution?: PaperExecutionInsert;
 }
 
 /**
@@ -643,7 +693,7 @@ export interface PaperFillOpenArgs {
  * allows. The governor's result is returned either way so callers keep
  * their own refusal envelopes.
  */
-export async function openPaperFill(a: PaperFillOpenArgs): Promise<{ ok: true; order: PaperOrderRow; risk: EnforceResult } | PaperFillBlocked> {
+export async function openPaperFill(a: PaperFillOpenArgs): Promise<(BookedPaperOrder & { risk: EnforceResult }) | PaperFillBlocked> {
   const risk = await enforcePreTradeRisk({
     userId: a.userId, venue: "PAPER", origin: a.origin, action: "OPEN",
     symbol: a.symbol, side: a.side, lots: a.lots,
@@ -667,9 +717,9 @@ export async function openPaperFill(a: PaperFillOpenArgs): Promise<{ ok: true; o
     status: "OPEN",
     decisionId: a.decisionId,
     strategyId: a.strategyId,
-  }, risk, a.placedMessage, { caller: a.auditContext.caller ?? null });
+  }, risk, a.placedMessage, { caller: a.auditContext.caller ?? null }, a.execution);
   if (!booked.ok) return booked;
-  return { ok: true, order: booked.order, risk };
+  return { ...booked, risk };
 }
 
 /**
@@ -719,15 +769,27 @@ export async function closePaperFill(a: {
 export async function settlePaperOrder(a: {
   order: Pick<PaperOrderRow, "id" | "userId">;
   status: "CLOSED_SL" | "CLOSED_TP" | "CLOSED_MANUAL" | "CANCELLED";
+  exitQuote?: PaperQuote;
+  triggerLevel?: number;
+  /** Source time of the executable market quote that crossed the bracket. */
+  triggerObservedAt?: Date;
   exitPrice: number; pnl: number; eventMessage: string | null;
-}): Promise<void> {
-  await db.transaction(async tx => {
+}): Promise<boolean> {
+  return db.transaction(async tx => {
     const [order] = await tx.update(paperOrdersTable).set({
       status: a.status, closedAt: new Date(), exitPrice: a.exitPrice,
       profitLoss: a.pnl, updatedAt: new Date(),
     }).where(and(eq(paperOrdersTable.id, a.order.id), eq(paperOrdersTable.status, "OPEN"),
+      a.triggerObservedAt ? lte(paperOrdersTable.openedAt, a.triggerObservedAt) : undefined,
+      a.triggerObservedAt ? lte(paperOrdersTable.updatedAt, a.triggerObservedAt) : undefined,
+      a.triggerLevel !== undefined && a.status === "CLOSED_SL" ? eq(paperOrdersTable.stopLoss, a.triggerLevel) : undefined,
+      a.triggerLevel !== undefined && a.status === "CLOSED_TP" ? eq(paperOrdersTable.takeProfit, a.triggerLevel) : undefined,
       a.order.userId == null ? isNull(paperOrdersTable.userId) : eq(paperOrdersTable.userId, a.order.userId))).returning();
-    if (order) await recordPaperOutcome(tx, order, a.status, a.eventMessage);
+    if (!order) return false;
+    await recordPaperOutcome(tx, order, a.status, a.eventMessage, null, a.exitQuote ? {
+      exitQuote: { bid: a.exitQuote.bid, ask: a.exitQuote.ask, at: a.exitQuote.at.toISOString(), source: a.exitQuote.source },
+    } : {});
+    return true;
   });
 }
 

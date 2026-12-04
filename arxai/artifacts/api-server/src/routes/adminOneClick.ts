@@ -93,7 +93,7 @@ router.get("/admin/one-click/shared-bridge-users", async (req: Request, res: Res
   const isSharedMode = globalSettings?.accountRoutingMode === "SHARED_MASTER_MT5";
 
   // Fetch all own-bridge user IDs so we can exclude them.
-  const ownBridgeRows = await listConnections();
+  const ownBridgeRows = await listConnections({ activeTokenOnly: true });
   const ownBridgeUserIds = new Set(ownBridgeRows.map((r) => r.userId));
 
   const rows = await db

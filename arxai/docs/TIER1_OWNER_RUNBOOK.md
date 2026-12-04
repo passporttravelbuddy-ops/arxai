@@ -420,7 +420,56 @@ DATABASE_URL=<environment the demo bridge reports to> \
 - Never generate real-money trades for validation (D8). The LIVE micro-lot
   cycle is a separate owner-run script and not part of this suite.
 
+### 5.1 Broker-side stop-loss close (roadmap B4) [OWNER]
+
+The seven scenarios close positions through ARX commands. A stop loss that the
+broker executes is a different path: ARX only learns of it when the position
+disappears from the EA's sweeps. Prove that path on DEMO:
+
+1. Prerequisites:
+   - The server environment the demo bridge reports to has
+     `BROKER_ABSENCE_AUTO_RECONCILE_ENABLED=true`. It is off by default, and
+     with it off a broker-side close is never stamped in ARX (dry-run only).
+   - The EA sends bridge-v2 `DEAL_HISTORY` (the v2 kernel EA does). Without
+     it, ARX has no broker figure for the realised P&L.
+2. Open a 0.02-lot DEMO position through ARX with its stop a few points from
+   the market, and note the broker ticket. Let the broker hit the stop.
+3. Wait at least 2 minutes and 3 complete EA sweeps, then run (read-only):
+
+```bash
+DATABASE_URL=<environment the demo bridge reports to> \
+  pnpm --filter @workspace/api-server run verify:broker-sl-close -- \
+  --user-id <demo user id> --ticket <broker ticket> --json verify-sl-close.json
+```
+
+4. PASS needs: the position was found; it is closed with
+   `reconcileState = RECONCILED_BROKER_ABSENT`; and the realised P&L is
+   measured from the broker's deal receipts. Contradictory receipts fail, and
+   so does no receipt (never read as 0). The `exit_vs_stop` line reports the
+   exit price against the stop; keep it as slippage evidence for C3.
+
 ---
+
+### 5.2 Broker swap table (roadmap C2) [OWNER]
+
+ARX has no swap feed. A non-scalp mission now reports its overnight swap as an
+unverified cost. To measure it:
+
+1. Compile `mt5-bridge/ARX_SwapRates_ReadOnly.mq5` in MetaEditor. It is a
+   read-only script: SymbolInfo calls only, no orders, no web request, no
+   token, no account number.
+2. Drag it onto any chart. It writes
+   `MQL5/Files/ARX_ReadOnly_MarketData/swap-rates.json`.
+3. Report it (read-only):
+
+```bash
+pnpm --filter @workspace/scripts run report:swap-rates -- "<path to swap-rates.json>" --json swap-rates-report.json
+```
+
+Exit 0 means every symbol and side converted to account money per lot per
+night. Exit 3 lists the ones that need an outside FX rate or lack a field;
+they are never shown as 0. Commit the export as evidence; wiring a measured
+swap into pre-trade cost uses this file.
 
 ## 6. P0 inspection before any future position-table work
 
@@ -507,8 +556,17 @@ same results.
   `POST /system/kill-switch/reset` (safety core). Both need ADMIN/OWNER and a
   reason (at least 4 characters), release only the selected stop, never arm
   anything, and write `admin_action_audit_log`. The emergency-stop release
-  clears every settings row in one transaction. After a release, live trading
-  still needs its normal arming.
+  clears every settings row in one transaction and, since 2026-12-04 (owner
+  decision), also clears the operator live-execution arm on every row, so
+  after a release live trading needs a fresh operator arm
+  (`POST /admin/live-shared/arm-live-execution` and its pre-arm gates) as well
+  as each trader's own arming. Traders' own arms are not changed. The
+  safety-core reset does not touch the operator arm.
+- **Manual trading during a hold** (owner decision 2026-12-04): while new
+  live orders are refused (a stop, a closed venue or a broker control), the
+  account still reports manual trading as available, so a trader can close or
+  protect open positions. The message says new live orders are refused and
+  why; dispatch refuses new live risk regardless.
 - **Safety envelope** (#55, decision 4): reports `safetyCoreKillSwitch` and
   the `platformStop*` fields separately; `allowOrderExecution` and
   `liveLocked` follow both stops. `emergencyKillSwitch` still means only the

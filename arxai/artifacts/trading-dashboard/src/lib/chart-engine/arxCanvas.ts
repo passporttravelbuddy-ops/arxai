@@ -233,6 +233,28 @@ export class CanvasSeries<T extends SeriesType> {
   }
 }
 
+interface LevelTag { label: string; price: number; to?: number; top: number; bottom: number; anchor: number; color: string; touchIndex?: number }
+
+/** Keep the text rows apart while each connector stays at its true price. */
+export function arrangeLevelTags<T extends { anchor: number }>(tags: T[], height: number, spacing = 24) {
+  const groups = [...tags].sort((a, b) => a.anchor - b.anchor).map(tag => ({ tags: [tag], anchor: tag.anchor, y: 0 }));
+  const capacity = Math.max(1, Math.floor(height / spacing));
+  while (groups.length > capacity) {
+    let closest = 0;
+    for (let i = 1; i + 1 < groups.length; i++) {
+      if (groups[i + 1]!.anchor - groups[i]!.anchor < groups[closest + 1]!.anchor - groups[closest]!.anchor) closest = i;
+    }
+    const left = groups[closest]!, right = groups.splice(closest + 1, 1)[0]!;
+    left.tags.push(...right.tags);
+    left.anchor = left.tags.reduce((sum, t) => sum + t.anchor, 0) / left.tags.length;
+  }
+  let floor = spacing / 2;
+  for (const row of groups) { row.y = Math.max(floor, row.anchor); floor = row.y + spacing; }
+  let ceiling = height - spacing / 2;
+  for (let i = groups.length - 1; i >= 0; i--) { const row = groups[i]!; row.y = Math.min(ceiling, row.y); ceiling = row.y - spacing; }
+  return groups;
+}
+
 export class CanvasChart {
   readonly canvas: HTMLCanvasElement;
   readonly series: CanvasSeries<SeriesType>[] = [];
@@ -241,6 +263,7 @@ export class CanvasChart {
   private paneWeights = new Map<number, number>([[0, 3]]);
   private paneScaleOptions = new Map<string, Options>();
   private width = 0;
+  private readingWidth = 0;
   private height = 0;
   private frame = 0;
   private dead = false;
@@ -562,7 +585,7 @@ export class CanvasChart {
     return this.x(index);
   }
   private plotWidth() {
-    return Math.max(1, this.width - 82);
+    return Math.max(1, this.width - 82 - this.readingWidth);
   }
   private plotHeight() {
     return Math.max(1, this.height - 24);
@@ -800,8 +823,11 @@ export class CanvasChart {
     );
     this.height = Math.max(80, Number(this.chartOptions.height) || 400);
     const dpr = Math.min(3, window.devicePixelRatio || 1);
-    this.canvas.width = Math.round(this.width * dpr);
-    this.canvas.height = Math.round(this.height * dpr);
+    const pixelWidth = Math.round(this.width * dpr);
+    const pixelHeight = Math.round(this.height * dpr);
+    // Assigning either backing dimension erases the current frame, even at the same size.
+    if (this.canvas.width !== pixelWidth) this.canvas.width = pixelWidth;
+    if (this.canvas.height !== pixelHeight) this.canvas.height = pixelHeight;
     this.canvas.style.width = `${this.width}px`;
     this.canvas.style.height = `${this.height}px`;
     this.ctx?.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -891,8 +917,30 @@ export class CanvasChart {
   private paint() {
     const c = this.ctx;
     if (!c || this.dead) return;
-    const w = this.plotWidth(),
-      h = this.plotHeight();
+    const mainHeight = this.paneHeight(0);
+    const tags: LevelTag[] = [];
+    for (const series of this.series) {
+      if (series.paneIndex !== 0 || series.options().visible === false) continue;
+      for (const line of series.lines) {
+        const o = line.options();
+        if (!o.levelReading) continue;
+        const from = this.priceToCoordinate(o.price), to = this.priceToCoordinate(o.levelReading.to ?? o.price);
+        if (from == null || to == null || !Number.isFinite(from) || !Number.isFinite(to)) continue;
+        const top = Math.max(0, Math.min(from, to)), bottom = Math.min(mainHeight, Math.max(from, to));
+        if (top > bottom) continue;
+        const touches = o.levelReading.touchTimes as readonly number[] | undefined;
+        let touchIndex: number | undefined;
+        for (let j = (touches?.length ?? 0) - 1; j >= 0; j--) {
+          const time = touches![j]!;
+          const index = this.indexForTime(time);
+          if (this.times[index] === time && index >= this.range.from && index <= this.range.to) { touchIndex = index; break; }
+        }
+        tags.push({ label: o.levelReading.tag, price: o.price, to: o.levelReading.to, touchIndex,
+          color: o.color, top, bottom, anchor: (top + bottom) / 2 });
+      }
+    }
+    this.readingWidth = tags.length ? Math.min(98, Math.round(this.width * .2)) : 0;
+    const w = this.plotWidth(), axisX = w + this.readingWidth, h = this.plotHeight();
     const dark = document.documentElement.classList.contains("dark");
     const text = dark ? "#91a5bc" : "#596c80",
       grid = dark ? "#1c2a3b" : "#e5ebf1",
@@ -941,7 +989,7 @@ export class CanvasChart {
         const y = top + paneH * (margins.top + margins.available * inverted);
         c.beginPath(); c.moveTo(0, y); c.lineTo(w, y); c.stroke();
         c.fillStyle = text;
-        c.fillText(pane > 0 && paneFormat ? paneFormat.format(price) : fmt(price), w + 5, y);
+        c.fillText(pane > 0 && paneFormat ? paneFormat.format(price) : fmt(price), axisX + 5, y);
       }
       if (pane > 0) {
         c.strokeStyle = dark ? "#31445c" : "#cad3de";
@@ -1148,13 +1196,14 @@ export class CanvasChart {
         }
       for (const line of s.lines) {
         const lineOptions = line.options();
+        if (lineOptions.levelReading) continue;
         const y = localY(Number(lineOptions.price));
         if (!Number.isFinite(y) || y < top || y > top + paneH) continue;
         c.strokeStyle = lineOptions.color ?? "#57d7f0";
         c.lineWidth = Number(lineOptions.lineWidth) || 1;
         c.setLineDash(lineOptions.lineStyle ? [5, 4] : []);
         c.beginPath(); c.moveTo(0, y); c.lineTo(w, y); c.stroke(); c.setLineDash([]);
-        if (lineOptions.axisLabelVisible) { c.fillStyle = lineOptions.axisLabelColor ?? c.strokeStyle; c.fillText(lineOptions.title ?? fmt(Number(lineOptions.price)), w + 8, y); }
+        if (lineOptions.axisLabelVisible) { c.fillStyle = lineOptions.axisLabelColor ?? c.strokeStyle; c.fillText(lineOptions.title ?? fmt(Number(lineOptions.price)), axisX + 8, y); }
       }
       if (s.primitives.size) {
         const target: CanvasRenderingTarget2D = {
@@ -1169,21 +1218,27 @@ export class CanvasChart {
           for (const view of primitive.paneViews?.() ?? []) view.renderer().draw(target);
           for (const axis of primitive.priceAxisViews?.() ?? []) if (axis.visible()) {
             const y = top + axis.coordinate();
-            c.fillStyle = axis.backColor(); c.fillRect(w + 2, y - 8, 80, 16);
-            c.fillStyle = axis.textColor(); c.fillText(axis.text(), w + 5, y);
+            c.fillStyle = axis.backColor(); c.fillRect(axisX + 2, y - 8, 80, 16);
+            c.fillStyle = axis.textColor(); c.fillText(axis.text(), axisX + 5, y);
           }
         }
       }
       c.restore();
     }
-    // Path labels sit where each path ends, pushed apart so they never overlap.
-    let floor = Number.NEGATIVE_INFINITY;
-    for (const l of forecastLabels.sort((a, b) => a.y - b.y)) {
-      const y = Math.max(l.y, floor + 14);
-      floor = y;
-      const width = c.measureText(l.text).width;
-      c.fillStyle = l.color;
-      c.fillText(l.text, Math.max(3, Math.min(w - width - 4, l.x + 6)), y);
+    // Reserve space for the labels in the price pane and mask the line behind each word.
+    const labels = forecastLabels.sort((a, b) => a.y - b.y);
+    let previousY = -8;
+    for (const [i, label] of labels.entries()) {
+      const lastY = paneHeight(0) - 9 - (labels.length - 1 - i) * 17;
+      const y = Math.max(9, Math.min(lastY, Math.max(label.y, previousY + 17)));
+      const width = Math.min(w - 12, c.measureText(label.text).width);
+      if (width <= 0) continue;
+      const x = Math.max(5, Math.min(w - width - 6, label.x + 7));
+      c.fillStyle = background;
+      c.fillRect(x - 3, y - 7, width + 6, 14);
+      c.fillStyle = label.color;
+      c.fillText(label.text, x, y, width);
+      previousY = y;
     }
     const drawAnnotation =(d: ChartDrawing, preview = false) => {
       const x1 = this.drawingX(d.start.time),
@@ -1251,6 +1306,7 @@ export class CanvasChart {
     }
     c.restore();
     const priceLine = (o: Options) => {
+      if (o.levelReading) return;
       const y = this.priceToCoordinate(o.price);
       if (y == null) return;
       c.strokeStyle = o.color || "#4ebed3";
@@ -1263,9 +1319,9 @@ export class CanvasChart {
       c.setLineDash([]);
       if (o.axisLabelVisible !== false) {
         c.fillStyle = o.color || "#4ebed3";
-        c.fillRect(w, y - 9, 82, 18);
+        c.fillRect(axisX, y - 9, 82, 18);
         c.fillStyle = "#08121e";
-        c.fillText(fmt(o.price), w + 7, y);
+        c.fillText(fmt(o.price), axisX + 7, y);
       }
       if (o.title) {
         c.fillStyle = background;
@@ -1284,6 +1340,43 @@ export class CanvasChart {
           lineStyle: 2,
           axisLabelVisible: s.options().lastValueVisible,
         });
+    }
+    if (tags.length) {
+      c.save();
+      c.beginPath(); c.rect(0, 0, w + this.readingWidth, mainHeight); c.clip();
+      for (const row of arrangeLevelTags(tags, mainHeight)) {
+        const first = row.tags[0]!;
+        for (const t of row.tags) {
+          const observed = t.touchIndex != null;
+          // Reference-only prices sit just beyond the latest visible candle, in
+          // a distinct diamond. A filled dot always sits at a measured bar/time.
+          const reference = Math.min(w - 14, Math.max(10, this.x(this.times.length - 1) + 12));
+          const x = observed ? this.x(t.touchIndex!) : reference;
+          c.strokeStyle = t.color; c.fillStyle = t.color; c.lineWidth = 1;
+          c.globalAlpha = .55; c.setLineDash([3,3]);
+          c.beginPath(); c.moveTo(x + 5, t.anchor); c.lineTo(w + 3, t.anchor); c.stroke();
+          c.setLineDash([]); c.globalAlpha = 1;
+          c.beginPath(); c.moveTo(w + 3, t.anchor); c.lineTo(w + 11, row.y); c.stroke();
+          if (t.to != null) {
+            c.beginPath(); c.moveTo(x + 4, t.top); c.lineTo(x, t.top); c.lineTo(x, t.bottom); c.lineTo(x + 4, t.bottom); c.stroke();
+          }
+          if (observed) {
+            c.beginPath(); c.arc(x, t.anchor, 2.2, 0, 2 * Math.PI); c.fill();
+            c.beginPath(); c.moveTo(x + 2, t.anchor); c.lineTo(x + 9, t.anchor - 3.5); c.lineTo(x + 9, t.anchor + 3.5); c.closePath(); c.fill();
+          } else {
+            c.beginPath(); c.moveTo(x - 3, t.anchor); c.lineTo(x, t.anchor - 3); c.lineTo(x + 3, t.anchor); c.lineTo(x, t.anchor + 3); c.closePath(); c.stroke();
+          }
+        }
+        const single = row.tags.length === 1;
+        c.fillStyle = text; c.font = "10px Arial, sans-serif";
+        const tagLabel = this.readingWidth >= 90 ? first.label.replace(/^R · /, "Resistance · ").replace(/^S · /, "Support · ") : first.label;
+        c.fillText(single ? tagLabel : `${row.tags.length} nearby levels`, w + 12, row.y - 5, this.readingWidth - 14);
+        const prices = row.tags.flatMap(t => t.to == null ? [t.price] : [t.price, t.to]);
+        const low = Math.min(...prices), high = Math.max(...prices);
+        const value = low === high ? fmt(low) : `${fmt(low)}–${fmt(high)}`;
+        c.font = "9px Arial, sans-serif"; c.fillText(value, w + 12, row.y + 5, this.readingWidth - 14);
+      }
+      c.restore();
     }
     if (this.hover && this.hover.x < w && this.hover.y < h) {
       const { x, y } = this.hover;

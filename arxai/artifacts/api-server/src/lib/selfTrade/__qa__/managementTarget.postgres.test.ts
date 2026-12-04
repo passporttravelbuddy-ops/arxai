@@ -361,6 +361,56 @@ async function resetFixture() {
   );
 }
 beforeEach(resetFixture);
+
+it("ATI Trading Memory joins only the exact owner, decision, entry and close", async () => {
+  const { readAtiLiveMemory } = await import("../atiLiveTradingMemory.js");
+  const { nativeAccountBinding } = await import("../../brokerHub/nativeAccountReport.js");
+  const asOf = new Date();
+  const sent = new Date(+asOf - 10_000), opened = new Date(+asOf - 9_000), closed = new Date(+asOf - 4_000);
+  await db.update(decisions).set({ createdAt: new Date(+sent - 1000), setupType: "TREND_CONTINUATION",
+    scoreBreakdown: { atiMarketContextV1: { decidedAtMs: +sent - 1000, builtAtMs: +sent - 1100, regime: "TREND",
+      bias: "BULLISH", direction: "BUY", lifecycleStage: "READY", dataSource: "LIVE_FEED", session: "LONDON",
+      source: "mt5_broker", sourceIdentity: "fixture-source", lastClosedBarAt: null } } }).where(eq(decisions.id, 7));
+  await db.update(commands).set({ sentToMt5At: sent, filledAt: opened }).where(eq(commands.commandId, "entry-1"));
+  await db.insert(commands).values({ commandId: "close-memory-1", userId: 9, bridgeConnectionId: 1,
+    accountLogin: "A", brokerServer: "Venue Company", commandType: "CLOSE_LIVE_POSITION", status: "LIVE_FILLED",
+    symbol: "EURUSD.a", side: "BUY", orderType: "CLOSE", requestedVolume: 0.1, executedVolume: 0.1,
+    fillPrice: 1.102, brokerTicket: "123", sentToMt5At: new Date(+closed - 300), filledAt: closed,
+    sourcePage: MANAGEMENT_TARGET_SOURCE, payload: { brokerTicket: "123" } });
+  await db.update(executions).set({ status: "CLOSED", filledAt: opened, closedAt: closed, createdAt: opened, updatedAt: closed,
+    closePrice: 1.102, managementState: { closeCommandId: "close-memory-1" } }).where(eq(executions.id, 1));
+  const [entryCommand] = await db.select().from(commands).where(eq(commands.commandId, "entry-1"));
+  assert.ok(entryCommand);
+  const accountBinding = nativeAccountBinding("100", "Venue-Server-1");
+  await db.insert(executionEvents).values([
+    { commandId: entryCommand.id, source: "arx", eventType: "DISPATCH_SENT", occurredAt: sent, receivedAt: sent, sequenceNo: 1,
+      payload: { commandId: "entry-1", bridgeConnectionId: 1, atiAccountBinding: accountBinding } },
+    { commandId: entryCommand.id, source: "ea", eventType: "RESULT_LIVE_FILLED", occurredAt: opened, receivedAt: opened, sequenceNo: 2,
+      payload: { applied: true, commandId: "entry-1", reportingBridgeConnectionId: 1,
+        finalStatus: "LIVE_FILLED", brokerTicket: "123", fillPrice: 1.1, executedVolume: 0.1, atiCostEvidence: {
+        version: 1, mode: "LIVE", accountBinding, symbol: "EURUSD.a", side: "BUY", order: "123", deal: "456", volume: 0.1,
+        price: 1.1, brokerFilledAtMs: +opened, submissionQuote: null, currency: "USD", commission: 0, fee: null, swap: null,
+      } } },
+  ]);
+  const filter = { asOf, limit: 10, symbol: "EURUSD" };
+  const page = await readAtiLiveMemory(9, 4, filter);
+  const episode = page.episodes[0];
+  assert.ok(episode);
+  assert.equal(episode.marketContext?.regime, "TREND");
+  assert.equal(episode.entry.fill?.price, 1.1);
+  assert.equal(episode.outcome.exit?.price, 1.102);
+  assert.equal(episode.outcome.recordedLedgerPnl, null);
+  assert.equal(episode.executionQuality.entry?.state, "OBSERVED_BROKER_DEAL");
+  assert.ok(episode.evidenceGaps.includes("EXCURSION_PATH_UNAVAILABLE"));
+  assert.deepEqual((await readAtiLiveMemory(8, 4, filter)).episodes, []);
+  assert.deepEqual((await readAtiLiveMemory(9, 4, { ...filter, asOf: opened })).episodes, []);
+
+  await db.update(commands).set({ accountLogin: "B" }).where(eq(commands.commandId, "close-memory-1"));
+  const unsafe = (await readAtiLiveMemory(9, 4, filter)).episodes[0];
+  assert.equal(unsafe?.outcome.exit, null);
+  assert.ok(unsafe?.evidenceGaps.includes("EXIT_RECEIPT_UNVERIFIED"));
+});
+
 const target = async () => (await resolveManagementTarget(9, reference)).target;
 async function draft(inputTarget?: Awaited<ReturnType<typeof target>>) {
   const targetValue = inputTarget ?? (await target());
@@ -1672,7 +1722,7 @@ it(
   },
 );
 
-async function manualProgressFixture(positionVolume = 0.2) {
+async function manualProgressFixture(positionVolume = 0.2, positionRowId?: number) {
   await db
     .update(positions)
     .set({ volume: positionVolume })
@@ -1685,6 +1735,7 @@ async function manualProgressFixture(positionVolume = 0.2) {
     side: "BUY",
     volume: 0.1,
     sourcePage: "LIVE_POSITION_OPS",
+    positionRowId,
   });
   assert.ok(r.ok);
   await db
@@ -1872,7 +1923,7 @@ for (const recovery of ["exact retry", "snapshot repair", "outbox worker"] as co
 
 // Actual snapshot handler body with real database/ledger/repair; only bridge
 // authentication and advisory notifications/guardian scheduling are controlled.
-async function ingestActualSnapshot(volume: number) {
+async function ingestActualSnapshot(volume: number, reported?: unknown[]) {
   const source = readFileSync(
     new URL("../../../routes/mt5Live.ts", import.meta.url),
     "utf8",
@@ -1922,7 +1973,17 @@ async function ingestActualSnapshot(volume: number) {
   ).outputText;
   const { livePositionLedger, livePositionColumns } =
     await import("../../positions/ledger.js");
+  const { chooseSnapshotRow, connectionAccount, sameBrokerAccountRef } =
+    await import("../../positions/ticketAccount.js");
+  const { readLiveRowsByTicket } =
+    await import("../../positions/livePositionByTicket.js");
+  const { unroundedVolume } = await import("../../positions/reportedVolume.js");
   const dependencies = {
+    unroundedVolume,
+    chooseSnapshotRow,
+    connectionAccount,
+    sameBrokerAccountRef,
+    readLiveRowsByTicket,
     db,
     arxLiveCommandsTable: commands,
     and,
@@ -1953,7 +2014,7 @@ async function ingestActualSnapshot(volume: number) {
     {
       connection: conn,
       body: {
-        positions: [
+        positions: reported ?? [
           {
             ticket: "123",
             symbol: "EURUSD.a",
@@ -1973,7 +2034,7 @@ async function ingestActualSnapshot(volume: number) {
     },
   );
   assert.equal(reply.ok, true);
-  assert.equal(reply.upserts, 1);
+  assert.equal(reply.upserts, reported ? reported.length : 1);
 }
 it("actual snapshot before first manual result cannot double-subtract broker-applied volume", async () => {
   const input = await manualProgressFixture();
@@ -2151,16 +2212,91 @@ it("position commit before worker finish is recovered once, with no Mission call
   assert.equal(missionCloseCalls,0,"server recovery must not replay advisory callback");
   assert.equal((await pool.query("select count(*) from execution_events where event_type='POSITION_RESULT_APPLIED'")).rows[0].count,"1");
 });
+// ── Full manual close, then the position is absent from complete sweeps ─────
+// Universal Agent v1.55 HandleClosePosition reports a full close as CLOSED with
+// trade.ResultOrder() (the CLOSING order's ticket, not the position's) and
+// requestedVolume 0.0000, unversioned. Snapshots arrive every 10 seconds.
+const eaV155FullClose = { brokerTicket: "900124", executedVolume: 0 };
+async function ageAbsence(seconds = 130) {
+  await pool.query(`update arx_live_positions set first_broker_absent_at = first_broker_absent_at - make_interval(secs => ${seconds}) where id=1`);
+  await pool.query(`update arx_live_commands set sent_to_mt5_at = now() - make_interval(secs => ${seconds + 60}) where command_type='CLOSE_LIVE_POSITION'`);
+}
+async function absentSweeps(n: number) { for (let i = 0; i < n; i++) await ingestActualSnapshot(0, []); }
+const manualJob = async () => (await pool.query("select status,reason from result_settlement_jobs where consumer='MANUAL_CLOSE_POSITION'")).rows[0];
+
+for (const [name, report] of [
+  ["the v1.55 report shape (close-order ticket, zero volume)", eaV155FullClose],
+  ["a snapshot between the close and its result", { brokerTicket: "123", executedVolume: 0.1 }],
+] as const) it(`a broker-confirmed full close settles once complete sweeps exclude it: ${name}`, async () => {
+  const input = await manualProgressFixture(0.1);
+  if (report.brokerTicket === "123") await ingestActualSnapshot(0.1);
+  const result = await recordLiveCommandResult({ ...input, ...report });
+  assert.equal(result.positionSettlement, "HELD");
+  // Not on the receipt alone, nor on too few / too young absences.
+  await absentSweeps(3);
+  assert.equal((await ledgerRows())[0].closedAt, null, "absent for seconds only: still held");
+  await ageAbsence();
+  await absentSweeps(1);
+  const [row] = await ledgerRows();
+  assert.ok(row.closedAt, "settled");
+  assert.equal(row.reconcileState, null);
+  assert.equal((await manualJob()).status, "DONE");
+  const marks = (await pool.query("select payload from execution_events where event_type='POSITION_RESULT_APPLIED'")).rows;
+  assert.equal(marks.length, 1);
+  assert.equal(marks[0].payload.basis, "BROKER_CLOSE_RECEIPT_AND_ABSENCE");
+  await absentSweeps(2);
+  assert.equal((await pool.query("select 1 from execution_events where event_type='POSITION_RESULT_APPLIED'")).rows.length, 1, "once");
+});
+
+it("control: the same arrangement with nothing contradicting it settles", async () => {
+  const input = await manualProgressFixture(0.1);
+  await recordLiveCommandResult({ ...input, ...eaV155FullClose });
+  await absentSweeps(3);
+  await ageAbsence();
+  assert.equal(await reconcileGhostClosedPositions(9), 1);
+});
+for (const [name, arrange] of [
+  ["it reappears in a sweep", async () => { await ingestActualSnapshot(0.1); }],
+  ["the request was partial", async () => { await pool.query("update arx_live_positions set volume=0.2 where id=1"); }],
+  ["the row is another account's", async () => { await pool.query("update arx_live_positions set account_login='B' where id=1"); }],
+  ["the row was opened later (reused ticket)", async () => { await pool.query("update arx_live_positions set opened_at=opened_at + interval '1 hour' where id=1"); }],
+  ["it was absent before the close was sent", async () => { await pool.query("update arx_live_commands set sent_to_mt5_at=now() where command_type='CLOSE_LIVE_POSITION'"); }],
+  ["the command row no longer matches its receipt", async () => { await pool.query("update arx_live_commands set fill_price=9, executed_volume=0.05 where command_type='CLOSE_LIVE_POSITION'"); }],
+  ["the signed basis was tampered with", async () => { await pool.query("update arx_live_commands set payload=jsonb_set(payload,'{manualClosePositionBasisV1,volume}','0.4') where command_type='CLOSE_LIVE_POSITION'"); }],
+] as const) it(`a held full close stays held when ${name}`, async () => {
+  const input = await manualProgressFixture(0.1);
+  await recordLiveCommandResult({ ...input, ...eaV155FullClose });
+  await absentSweeps(3);
+  await ageAbsence();
+  await arrange();
+  assert.equal(await reconcileGhostClosedPositions(9), 0);
+  assert.equal((await ledgerRows())[0].closedAt, null);
+});
+for (const outcome of ["LIVE_REJECTED", "LIVE_UNKNOWN", "LIVE_ACKNOWLEDGED"] as const)
+  it(`absence never settles a close the broker reported as ${outcome}`, async () => {
+    const input = await manualProgressFixture(0.1);
+    await recordLiveCommandResult({ ...input, ...eaV155FullClose, outcome, brokerTicket: null, executedVolume: null });
+    await absentSweeps(3);
+    await ageAbsence();
+    assert.equal(await reconcileGhostClosedPositions(9), 0);
+    assert.equal((await ledgerRows())[0].closedAt, null);
+  });
+
 for (const reusedTicket of [false,true]) it(`leased manual recovery holds snapshot revision changes (reused other-account ticket: ${reusedTicket})`, async () => {
   if(reusedTicket) await otherAccountRow();
   const beforeOther=(await ledgerRows())[1];
-  const input=await manualProgressFixture();
+  if(reusedTicket) {
+    // The ticket alone names two accounts: refused. The row says which one.
+    const unnamed=await createLiveOpsDraft({userId:9,commandType:"CLOSE_LIVE_POSITION",brokerTicket:"123",symbol:"EURUSD.a",side:"BUY",volume:0.1,sourcePage:"LIVE_POSITION_OPS"});
+    assert.ok(!unnamed.ok);
+    assert.equal(unnamed.reason,"AMBIGUOUS_BROKER_TICKET");
+  }
+  const input=await manualProgressFixture(0.2,reusedTicket ? 1 : undefined);
   await deferReceiptConsumers(input);
   const job=await claimPositionJob();
   await db.update(positions).set({volume:0.16,lastSyncedAt:new Date()}).where(eq(positions.id,1));
   const result=await settlementOutbox.runClaimedSettlement(job);
-  if(reusedTicket) assert.ok(["MANUAL_CLOSE_POSITION_REVISION_CHANGED","MANUAL_CLOSE_POSITION_BASIS_UNAVAILABLE"].includes(result.heldReason ?? ""),"legacy ticket-only selection may fail at exact row identity first; either must hold");
-  else assert.equal(result.heldReason,"MANUAL_CLOSE_POSITION_REVISION_CHANGED");
+  assert.equal(result.heldReason,"MANUAL_CLOSE_POSITION_REVISION_CHANGED");
   assert.equal((await ledgerRows())[0].volume,0.16);
   assert.deepEqual((await ledgerRows())[1],beforeOther);
   await settlementOutbox.runResultSettlementPass();
@@ -2336,6 +2472,26 @@ it("actual concurrent cold-map manual polls complete with a one-connection pool"
   const result=spawnSync(process.execPath,["--import","tsx",fileURLToPath(new URL("./terminalPollSingleConnection.ts",import.meta.url))],
     {env:process.env,encoding:"utf8",timeout:8000});
   assert.equal(result.status,0,`${result.error ?? ""} ${result.stdout} ${result.stderr}`);
+});
+it("a restarted terminal poll cannot pick up an already delivered command on either transport", async () => {
+  await db.insert(commands).values({commandId:"restart-poll",userId:9,bridgeConnectionId:1,
+    commandType:"CLOSE_LIVE_POSITION",symbol:"EURUSD.a",side:"BUY",orderType:"CLOSE",requestedVolume:.1,
+    status:"SENT_TO_MT5_LIVE",payload:{brokerTicket:"123"}});
+  await db.insert(mailbox).values({userId:9,mt5ConnectionId:1,action:"CLOSE_POSITION",symbol:"EURUSD.a",
+    status:"PENDING",payload:{positionTicket:"456"}});
+  assert.equal((await pollRoute(false)).command.commandId,"restart-poll");
+  assert.equal((await pollRoute(true)).commands.length,1);
+  const beforeNative = await db.select().from(commands).where(eq(commands.commandId,"restart-poll"));
+  const beforeMailbox = await db.select().from(mailbox);
+  const child = fileURLToPath(new URL("./terminalPollSingleConnection.ts",import.meta.url));
+  for (const transport of [[],["--legacy"]]) {
+    const fresh = spawnSync(process.execPath,["--import","tsx",child,"--already-picked",...transport],{
+      env:process.env,encoding:"utf8",timeout:15000,
+    });
+    assert.equal(fresh.status,0,`${fresh.stdout} ${fresh.stderr}`);
+  }
+  assert.deepEqual(await db.select().from(commands).where(eq(commands.commandId,"restart-poll")),beforeNative);
+  assert.deepEqual(await db.select().from(mailbox),beforeMailbox);
 });
 it("actual precision-rich automatic mirror survives float4 storage through mailbox poll and extracted EA", async () => {
   await updateConnection(1,{accountNumber:"100"});

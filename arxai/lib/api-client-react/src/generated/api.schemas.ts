@@ -577,7 +577,8 @@ export interface ProfitMissionFeasibility {
 
 export type ProfitMissionProbabilityProjections = {
   best: ProfitMissionScenarioProjection;
-  expected: ProfitMissionScenarioProjection;
+  /** Always null; an expected ending needs measured ending values. */
+  expected: ProfitMissionScenarioProjection | null;
   worst: ProfitMissionScenarioProjection;
 };
 
@@ -591,16 +592,16 @@ export const ProfitMissionProbabilityConfidence = {
 } as const;
 
 /**
- * Advisory probability / risk read. Every value is a labelled ESTIMATE; `sampleSize` is 0 in Phase 1 so a sample-size warning is always present and `planningProjectionOnly` is true (forward math, not backtested).
+ * Chance of reaching the target, shown only when measured from graded missions. `sampleSize` is 0 in Phase 1 and no graded outcomes exist, so every chance is null (unmeasured) and `planningProjectionOnly` is true. The best and worst scenarios are arithmetic from the inputs.
 
  */
 export interface ProfitMissionProbability {
-  /** 0–100 estimate. */
-  targetHitProbability: number;
-  /** 0–100 estimate. */
-  drawdownRisk: number;
-  /** 0–100 estimate. */
-  failureProbability: number;
+  /** 0–100 measured share of comparable graded missions that reached their target; null when unmeasured. */
+  targetHitProbability: number | null;
+  /** 0–100 measured share of comparable graded missions that drew down; null when unmeasured. */
+  drawdownRisk: number | null;
+  /** 100 − targetHitProbability; null when unmeasured. */
+  failureProbability: number | null;
   projections: ProfitMissionProbabilityProjections;
   confidence: ProfitMissionProbabilityConfidence;
   sampleSize: number;
@@ -1617,6 +1618,8 @@ export interface MissionProposalEntryPlan {
   entryPrice: number | null;
   entryZoneLow: number | null;
   entryZoneHigh: number | null;
+  /** Prior candle close that the bid must exceed on a buy or the ask must stay below on a sell at entry. */
+  confirmationClose?: number;
 }
 
 export interface MissionProposalRiskPlan {
@@ -3648,6 +3651,12 @@ export interface ChartFeedStatus {
    * @nullable
    */
   lastTickTimeBasis?: ChartFeedStatusLastTickTimeBasis;
+  /**
+   * The price of the tick at lastTickTime on the bars' own basis, set only with lastTickTimeBasis producer_tick and only when that tick is provably no older than the newest bar's close; null otherwise.
+
+   * @nullable
+   */
+  lastTickPrice?: number | null;
 }
 
 /**
@@ -4498,6 +4507,8 @@ export interface ChartCandleStats {
    * @nullable
    */
   avgRange: number | null;
+  /** Next candle range must exceed this price distance to satisfy the chart momentum rule */
+  nextMomentumRangeAbove?: number;
   /**
    * Simple ATR (mean true range) across analyzed bars
    * @nullable
@@ -6575,13 +6586,14 @@ export const TruthDataState = {
 } as const;
 
 /**
- * The source observation represented by price, separate from the last closed candle and latest feed tick.
+ * The source observation represented by price — the producer's latest tick (only when it is provably no older than the newest bar's close), a forming candle's close, or a closed candle's close. Separate from the last closed candle and latest feed tick fields.
  */
 export type TruthDataPriceBasis =
   | (typeof TruthDataPriceBasis)[keyof typeof TruthDataPriceBasis]
   | null;
 
 export const TruthDataPriceBasis = {
+  producer_tick: "producer_tick",
   forming_candle_close: "forming_candle_close",
   closed_candle_close: "closed_candle_close",
 } as const;
@@ -6632,9 +6644,9 @@ export interface TruthData {
   sourceIdentity?: string | null;
   sourceLabel: string | null;
   price: number | null;
-  /** Observation time bound to this price; null when a forming close has no provider price-bound tick timestamp. */
+  /** The time this exact price was observed — the producer tick's own time (producer_tick) or a closed candle's close time; null for a forming close, which carries no clock. */
   priceObservedAt?: string | null;
-  /** The source observation represented by price, separate from the last closed candle and latest feed tick. */
+  /** The source observation represented by price — the producer's latest tick (only when it is provably no older than the newest bar's close), a forming candle's close, or a closed candle's close. Separate from the last closed candle and latest feed tick fields. */
   priceBasis?: TruthDataPriceBasis;
   lastCandleAt: string | null;
   lastTickAt: string | null;
@@ -9875,9 +9887,16 @@ export interface Strategy {
   id: number;
   name: string;
   description: string;
+  /** Stored setting. The scanner and Eleanor do not read it (they evaluate every family); Bot Control lists only enabled strategies. */
   enabled: boolean;
-  winRate: number;
-  totalSignals: number;
+  /** Measured hit rate (%) of this family's graded calls, pooled over markets and timeframes; null when not measured. */
+  winRate: number | null;
+  /** Number of graded calls behind winRate; null when there is no fit. */
+  totalSignals: number | null;
+  /** Whether the calibration fit found a measured edge; null when not measured. */
+  edgeDetected: boolean | null;
+  /** Where the graded calls came from (for example historical_replay); null when not measured. */
+  measurementSource: string | null;
   parameters?: StrategyParameters;
 }
 
@@ -10042,11 +10061,29 @@ export type NewsIntelligencePackUpcomingEvent = {
   minutesUntil: number;
 } | null;
 
+export type NewsIntelligencePackRecentHeadlinesItemTimeBasis =
+  (typeof NewsIntelligencePackRecentHeadlinesItemTimeBasis)[keyof typeof NewsIntelligencePackRecentHeadlinesItemTimeBasis];
+
+export const NewsIntelligencePackRecentHeadlinesItemTimeBasis = {
+  publication: "publication",
+  provider_first_seen: "provider_first_seen",
+} as const;
+
+export type NewsIntelligencePackRecentHeadlinesItemVerification =
+  (typeof NewsIntelligencePackRecentHeadlinesItemVerification)[keyof typeof NewsIntelligencePackRecentHeadlinesItemVerification];
+
+export const NewsIntelligencePackRecentHeadlinesItemVerification = {
+  headline_only: "headline_only",
+} as const;
+
 export type NewsIntelligencePackRecentHeadlinesItem = {
   headline: string;
   source: string;
   url: string | null;
   publishedAt: string;
+  observedAt?: string;
+  timeBasis?: NewsIntelligencePackRecentHeadlinesItemTimeBasis;
+  verification?: NewsIntelligencePackRecentHeadlinesItemVerification;
 };
 
 export type NewsIntelligencePackDataSourcesHeadlines = {
@@ -12636,6 +12673,47 @@ export type MarketBrainResultSessionDetails = { [key: string]: unknown };
 
 export type MarketBrainResultNewsDetails = { [key: string]: unknown };
 
+export type DirectionEdgeStatus =
+  (typeof DirectionEdgeStatus)[keyof typeof DirectionEdgeStatus];
+
+export const DirectionEdgeStatus = {
+  no_call: "no_call",
+  simulated: "simulated",
+  unmeasured: "unmeasured",
+  no_edge: "no_edge",
+  no_plan: "no_plan",
+  below_breakeven: "below_breakeven",
+  measured_edge: "measured_edge",
+} as const;
+
+/**
+ * Whether a BUY or SELL call is a trade idea or a watch idea. A call is a trade idea only when its engine's graded outcome record shows a measured probability, a score that beat the base rate out of sample, and a win rate above the plan's break-even after the spread. Display only: the raw call is unchanged.
+ */
+export interface DirectionEdge {
+  status: DirectionEdgeStatus;
+  /** True only for measured_edge. */
+  actionable: boolean;
+  /**
+   * Plain-English sentence; null when actionable or no call.
+   * @nullable
+   */
+  reason: string | null;
+  /**
+   * Measured probability (0-1) behind the verdict.
+   * @nullable
+   */
+  probability: number | null;
+  /** Graded calls behind the verdict. */
+  n: number;
+  /**
+   * Win rate this plan needs to break even.
+   * @nullable
+   */
+  breakEven: number | null;
+  /** Where N came from (the fit's source) */
+  source: string;
+}
+
 export interface MarketBrainResult {
   symbol: string;
   category: string;
@@ -12662,6 +12740,7 @@ export interface MarketBrainResult {
   macroDetails?: MarketBrainResultMacroDetails;
   sessionDetails?: MarketBrainResultSessionDetails;
   newsDetails?: MarketBrainResultNewsDetails;
+  directionEdge: DirectionEdge;
 }
 
 export type SymbolRegistryItemCategory =
@@ -12853,6 +12932,24 @@ export interface VaultEvent {
 
 export interface VaultEventsList {
   events: VaultEvent[];
+}
+
+/**
+ * all_users for operators; otherwise the caller's own locks plus platform safety events.
+ */
+export type RiskEventsListScope =
+  (typeof RiskEventsListScope)[keyof typeof RiskEventsListScope];
+
+export const RiskEventsListScope = {
+  all_users: "all_users",
+  own_and_platform: "own_and_platform",
+} as const;
+
+export interface RiskEventsList {
+  events: VaultEvent[];
+  /** all_users for operators; otherwise the caller's own locks plus platform safety events. */
+  scope: RiskEventsListScope;
+  scopeNote: string;
 }
 
 export interface StateTransitionEntry {

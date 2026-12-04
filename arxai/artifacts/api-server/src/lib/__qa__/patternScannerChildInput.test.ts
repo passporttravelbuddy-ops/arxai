@@ -19,9 +19,11 @@ import {
   type ScannerHistoricalContext,
 } from "../marketScanner.js";
 import type { PatternScannerImpact } from "@workspace/domain/market";
+import { MEASURED_EDGE } from "./_measuredEdgeStamp.js";
 
 function opp(over: Partial<ScannerOpportunity> = {}): ScannerOpportunity {
   return {
+    calibration: MEASURED_EDGE, // EDGE-EVIDENCE CAP: a clean fixture has a measured edge
     symbol: "EURUSD",
     timeframe: "M5",
     bias: "bullish",
@@ -177,4 +179,59 @@ test("a pattern cannot lift a NO_TRADE read (e.g. unselectable/untradeable) upwa
   // Simulator floors to LOW; a supportive pattern cannot raise it.
   assert.equal(r.confidence, "LOW");
   assert.notEqual(r.label, "TRADE_WATCH");
+});
+
+test("a neutral setup on a quoted public feed reports the missing direction", () => {
+  const row = opp({ ...READABLE, timeframe: "M1", recommendedAction: "WAIT", chartConfirmed: false,
+    feedProvider: "deriv_public", bidAsk: { bid: 1.1, ask: 1.1002 },
+    patternImpact: impact({ labelHint: "context_only", contextOnly: true }) });
+  const read = computeFinalRead(row);
+  assert.ok(read.reasons.includes("Scanner has no BUY or SELL setup to confirm from this M1 close."));
+  assert.ok(!read.reasons.some(r => r.includes("feed is not live-confirmed")));
+  assert.notEqual(read.label, "TRADE_WATCH");
+  assert.ok(computeFinalRead({ ...row, bidAsk: undefined }).reasons.some(r => r.includes("context only")));
+});
+
+test("a broken level calls for the missing retest or hold on each side", () => {
+  for (const bias of ["bullish", "bearish"] as const) {
+    const bullish = bias === "bullish";
+    const retest = { touched: false, touchThreshold: bullish ? 101.25 : 100.75 };
+    const setup = { name: "Break and retest", confirmed: false, bias, invalidation: bullish ? 100 : 102, retest };
+    const row = opp({ ...READABLE, timeframe: "M1", recommendedAction: bullish ? "BUY" : "SELL",
+      patternImpact: impact({ labelHint: "forming_setup" }), patternTrigger: setup, patternConfirmationLevel: 101 });
+    const waiting = computeFinalRead(row);
+    assert.equal(waiting.label, "WAIT_FOR_CONFIRMATION");
+    assert.match(waiting.headline, bullish ? /already broke 101.*low at or below 101.25.*close above 101/ : /already broke 101.*high at or above 100.75.*close below 101/);
+    const hold = computeFinalRead({ ...row, patternTrigger: { ...setup, retest: { ...retest, touched: true } } });
+    assert.equal(hold.label, waiting.label);
+    assert.match(hold.headline, bullish ? /101 was retested.*close back above 101/ : /101 was retested.*close back below 101/);
+  }
+});
+
+test("the live close and candle range lead the history recheck on either setup side", () => {
+  for (const buy of [true, false]) {
+    const bias = buy ? "bullish" : "bearish";
+    const row = opp({
+      recommendedAction: buy ? "BUY" : "SELL",
+      historicalContext: hist({ bias: buy ? "BEARISH" : "BULLISH", sampleSize: 1, alignsWithScanner: false }),
+      patternImpact: impact({labelHint: "needs_confirmation"}),
+      patternTrigger: { name: "Retest", confirmed: true, bias, invalidation: null },
+      momentumConfirmation: { lastClose: 100.25, rangeAbove: 1.75 },
+    });
+    const read = computeFinalRead(row);
+    assert.equal(read.label, "WAIT_FOR_CONFIRMATION");
+    assert.match(read.headline, buy ? /^Watch the next .*close above 100\.25/ : /^Watch the next .*close below 100\.25/);
+    assert.match(read.headline, /range greater than 1\.75 points.*historical candle pair/);
+    const paired = computeFinalRead({ ...row,
+      trendlineImpact: { ...impact(), labelHint: "needs_confirmation" },
+      trendlineTrigger: { name: "Channel", confirmed: true, bias, side: bias, reclaimed: false },
+    });
+    assert.equal(paired.headline.match(/range greater than/g)?.length, 1);
+    assert.match(paired.headline, /historical candle pair/);
+    assert.ok(paired.reasons.some(text => text.includes("Retest is confirmed")));
+    assert.ok(paired.reasons.some(text => text.includes("Channel is confirmed")));
+    const fallback = computeFinalRead({ ...row, momentumConfirmation: undefined });
+    assert.match(fallback.headline, /1.5× the 20-bar average/);
+    assert.equal(fallback.label, read.label);
+  }
 });

@@ -48,6 +48,7 @@ import {
   researchRefsForPattern,
   buildPatternReasoningBlock,
   type PatternReasoningBlock,
+  PATTERN_FORWARD_TEST_NOTE,
 } from "@workspace/domain/market";
 
 export interface PatternTruthServiceInput {
@@ -72,6 +73,8 @@ export interface PatternTruthServiceInput {
   trend: PatternBias;
   /** True when momentum agrees with the pattern bias. */
   momentumAligned: boolean;
+  /** When observed, the burst must agree with the actual dominant pattern. */
+  momentumDirection?: PatternBias;
   /** True when price is at/into a meaningful S/R level. */
   nearSupportResistance: boolean;
   /** Distance to nearest blocking S/R in ATR units (null when unknown). */
@@ -109,6 +112,7 @@ export function buildPatternTruthVerdict(
       nearSupportResistance: input.nearSupportResistance,
       distanceToSrAtr: input.distanceToSrAtr,
       momentumAligned: input.momentumAligned,
+      momentumDirection: input.momentumDirection,
       volatilityAtr: input.volatilityAtr,
     };
     const display: PatternDisplayContext = {
@@ -234,13 +238,11 @@ function gradeQuality(confidence: number): PatternQuality {
 }
 
 /**
- * Honest, NON-GUARANTEED reliability note. This pure builder does no IO, so it
- * cannot read resolved-outcome samples; per the reliability contract a score is
- * withheld until enough resolved evidence accrues. The note says exactly that —
- * it never promises a win rate or profitability.
+ * The reliability note is the measured forward-test result (roadmap A3): no
+ * pattern beat a driftless baseline, so the note says a pattern describes
+ * shape and does not predict. It never promises a win rate or profitability.
  */
-const RELIABILITY_NOTE =
-  "Internal reliability stats are withheld until enough resolved samples accrue — this is evidence, not a probability of profit.";
+const RELIABILITY_NOTE = PATTERN_FORWARD_TEST_NOTE;
 
 /** Rank a lifecycle status for "which structure is the strongest read". */
 function statusRank(status: PatternStatus): number {

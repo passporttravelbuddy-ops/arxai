@@ -22,6 +22,21 @@ function proposal(over: Partial<MissionProposal>): MissionProposal {
 afterEach(cleanup);
 
 describe("mission price precision", () => {
+  it("presents a heuristic proposal score in points", () => {
+    render(<ul><ProposalRow p={proposal({ confidence: 86 })} /></ul>);
+    expect(screen.getByText("Setup score")).toBeTruthy();
+    expect(screen.getByText("86 / 100")).toBeTruthy();
+    expect(screen.queryByText("86%")).toBeNull();
+  });
+
+  it.each([["BUY", "Maximum buy ask"], ["SELL", "Minimum sell bid"]] as const)("shows the executable limit for a %s proposal", (direction, label) => {
+    const limit = 1.08725;
+    render(<ul><ProposalRow p={proposal({ direction, entryPlan: { entryPrice: 1.0872,
+      confirmationClose: 1.08711, entryZoneHigh: direction === "BUY" ? limit : null, entryZoneLow: direction === "SELL" ? limit : null } })} /></ul>);
+    expect(screen.getByText(label + " 1.08725")).toBeTruthy();
+    expect(screen.getByText((direction === "BUY" ? "Bid must stay above" : "Ask must stay below") + " 1.08711")).toBeTruthy();
+  });
+
   it("EURUSD levels keep the pair's 5 digits", () => {
     render(<ul><ProposalRow p={proposal({})} /></ul>);
     const row = screen.getByTestId("proposal-p1").textContent ?? "";

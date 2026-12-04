@@ -22,6 +22,8 @@
 //   otherwise an audit-warn row is logged and the dispatch result is still
 //   returned to the caller (the EA can still poll + execute).
 
+import { AMBIGUOUS_TICKET_DETAIL, positionRowIdFrom, settledClosed } from "../lib/positions/ticketAccount.js";
+import { findLivePositionByTicket } from "../lib/positions/livePositionByTicket.js";
 import { livePositionLedger, livePositionColumns } from "../lib/positions/ledger.js";
 import { Router, type Request } from "express";
 import { and, eq, desc } from "drizzle-orm";
@@ -33,7 +35,7 @@ import {
   getMyLiveCommand,
 } from "../lib/live/liveCommandPipeline.js";
 import { draftTrade, confirmTrade, dispatchTrade } from "../lib/tradeEngine/pipeline.js";
-import { liveBrokerExecutionEnabled } from "../lib/live/phaseBConfig.js";
+import { resolveLiveBrokerExecutionEnabledAsync } from "../lib/live/phaseBConfig.js";
 import { resolveRouting } from "../lib/adminTrading/routingResolver.js";
 import { getUserRiskProfile, isOwnerRole } from "../lib/live/userRiskProfile.js";
 import { resolveBrokerSymbol } from "../lib/mt5/symbolDirectory.js";
@@ -86,10 +88,11 @@ function uid(req: Request): number | null {
   return u?.id ?? null;
 }
 
-function envelope() {
+/** Dispatch gate 1: the server env AND the operator arm (never throws; unreadable → false). */
+async function envelope() {
   return {
     safetyMode: "phase_b_live_runtime_gated" as const,
-    liveBrokerExecutionEnabled: liveBrokerExecutionEnabled(),
+    liveBrokerExecutionEnabled: await resolveLiveBrokerExecutionEnabledAsync(),
     liveDispatchEvaluator: "evaluateLivePhaseBDispatchGate" as const,
     liveExecutionDefaultDeny: true as const,
   };
@@ -275,20 +278,20 @@ async function requireSharedRouting(userId: number) {
     return { ok: false as const, status: 409, body: {
       error: "ROUTING_NOT_RESOLVED",
       detail: routing.blockReason ?? "resolveRouting returned ok=false",
-      ...envelope(),
+      ...(await envelope()),
     } };
   }
   if (routing.effectiveRoutingMode !== "SHARED_MASTER_MT5") {
     return { ok: false as const, status: 409, body: {
       error: "ROUTING_NOT_SHARED_MASTER",
       detail: `Live shared route requires SHARED_MASTER_MT5, got ${routing.effectiveRoutingMode}`,
-      ...envelope(),
+      ...(await envelope()),
     } };
   }
   return { ok: false as const, status: 409, body: {
     error: "SHARED_ROUTING_MISSING_IDS",
     detail: "shared_master_account_id / virtual_account_id / connection_id must all be resolved",
-    ...envelope(),
+    ...(await envelope()),
   } };
 }
 
@@ -311,9 +314,9 @@ router.post("/trades/live-shared/validate", requireUser, async (req, res) => {
   const brokerSymbol = b.brokerSymbol != null ? String(b.brokerSymbol) : null;
   const symbol = await canonicalizeBrokerSymbol(userId, brokerSymbol, displaySymbol);
   const volume = Number(b.volume ?? 0);
-  if (!symbol) { res.status(400).json({ error: "SYMBOL_REQUIRED", ...envelope() }); return; }
+  if (!symbol) { res.status(400).json({ error: "SYMBOL_REQUIRED", ...(await envelope()) }); return; }
   if (!Number.isFinite(volume) || volume <= 0) {
-    res.status(400).json({ error: "VOLUME_REQUIRED", ...envelope() }); return;
+    res.status(400).json({ error: "VOLUME_REQUIRED", ...(await envelope()) }); return;
   }
   const stopLoss = b.stopLoss != null ? Number(b.stopLoss) : null;
   const takeProfit = b.takeProfit != null ? Number(b.takeProfit) : null;
@@ -333,7 +336,7 @@ router.post("/trades/live-shared/validate", requireUser, async (req, res) => {
     res.status(200).json({
       ok: false, stage: "preflight",
       reason: draft.reason, detail: draft.detail ?? null,
-      ...envelope(),
+      ...(await envelope()),
     });
     return;
   }
@@ -355,7 +358,7 @@ router.post("/trades/live-shared/validate", requireUser, async (req, res) => {
       commandId: draft.command.commandId,
       cancelResult: cancelled,
       detail: "Draft created but could not be cancelled. Call /cancel manually.",
-      ...envelope(),
+      ...(await envelope()),
     });
     return;
   }
@@ -364,7 +367,7 @@ router.post("/trades/live-shared/validate", requireUser, async (req, res) => {
     commandId: draft.command.commandId,
     cancelled: true,
     note: "Preflight gates passed. Run /execute with confirmationIntent to actually dispatch.",
-    ...envelope(),
+    ...(await envelope()),
   });
 });
 
@@ -382,7 +385,7 @@ router.post("/trades/live-shared/execute", requireUser, async (req, res) => {
       error: "CONFIRMATION_INTENT_MISMATCH",
       detail: `Type exactly: ${EXECUTE_PHRASE}`,
       requiredPhrase: EXECUTE_PHRASE,
-      ...envelope(),
+      ...(await envelope()),
     });
     return;
   }
@@ -399,9 +402,9 @@ router.post("/trades/live-shared/execute", requireUser, async (req, res) => {
   const brokerSymbol = b.brokerSymbol != null ? String(b.brokerSymbol) : null;
   const symbol = await canonicalizeBrokerSymbol(userId, brokerSymbol, displaySymbol);
   const volume = Number(b.volume ?? 0);
-  if (!symbol) { res.status(400).json({ error: "SYMBOL_REQUIRED", ...envelope() }); return; }
+  if (!symbol) { res.status(400).json({ error: "SYMBOL_REQUIRED", ...(await envelope()) }); return; }
   if (!Number.isFinite(volume) || volume <= 0) {
-    res.status(400).json({ error: "VOLUME_REQUIRED", ...envelope() }); return;
+    res.status(400).json({ error: "VOLUME_REQUIRED", ...(await envelope()) }); return;
   }
   const stopLoss = b.stopLoss != null ? Number(b.stopLoss) : null;
   const takeProfit = b.takeProfit != null ? Number(b.takeProfit) : null;
@@ -418,7 +421,7 @@ router.post("/trades/live-shared/execute", requireUser, async (req, res) => {
     res.status(400).json({
       error: "STOP_LOSS_REQUIRED",
       detail: "Live shared dispatch requires an explicit stopLoss > 0.",
-      ...envelope(),
+      ...(await envelope()),
     });
     return;
   }
@@ -458,12 +461,12 @@ router.post("/trades/live-shared/execute", requireUser, async (req, res) => {
     },
   });
   if (!draft.ok) {
-    res.status(409).json({ stage: "preflight", ...draft, ...envelope() });
+    res.status(409).json({ stage: "preflight", ...draft, ...(await envelope()) });
     return;
   }
   const conf = await confirmTrade({ mode: "LIVE" }, { userId, commandId: draft.command.commandId });
   if (!conf.ok) {
-    res.status(409).json({ stage: "confirm", ...conf, commandId: draft.command.commandId, ...envelope() });
+    res.status(409).json({ stage: "confirm", ...conf, commandId: draft.command.commandId, ...(await envelope()) });
     return;
   }
 
@@ -539,7 +542,7 @@ router.post("/trades/live-shared/execute", requireUser, async (req, res) => {
       reason: "ATTRIBUTION_INSERT_FAILED",
       detail: msg,
       commandRenderedTerminal: madeTerminal,
-      ...envelope(),
+      ...(await envelope()),
     });
     return;
   }
@@ -566,7 +569,7 @@ router.post("/trades/live-shared/execute", requireUser, async (req, res) => {
     ...disp,
     commandId: draft.command.commandId,
     attributionId,
-    ...envelope(),
+    ...(await envelope()),
   });
 });
 
@@ -575,10 +578,10 @@ router.post("/trades/live-shared/cancel", requireUser, async (req, res) => {
   const userId = uid(req);
   if (!userId) { res.status(401).json({ error: "AUTH_REQUIRED" }); return; }
   const commandId = String(req.body?.commandId ?? "");
-  if (!commandId) { res.status(400).json({ error: "COMMAND_ID_REQUIRED", ...envelope() }); return; }
+  if (!commandId) { res.status(400).json({ error: "COMMAND_ID_REQUIRED", ...(await envelope()) }); return; }
   const reason = String(req.body?.reason ?? "USER_CANCELLED");
   const result = await cancelLiveCommand({ userId, commandId, reason });
-  res.status(result.ok ? 200 : 409).json({ ...result, ...envelope() });
+  res.status(result.ok ? 200 : 409).json({ ...result, ...(await envelope()) });
 });
 
 // ── POST /positions/:ticket/close — emergency close via createLiveOpsDraft.
@@ -588,26 +591,26 @@ router.post("/trades/live-shared/positions/:ticket/close", requireUser, async (r
   const sharedC = await requireSharedRouting(userId);
   if (!sharedC.ok) { res.status(sharedC.status).json(sharedC.body); return; }
   const ticket = String(req.params.ticket);
-  const rows = await livePositionLedger.read({
-    where: and(eq(livePositionColumns.userId, userId), eq(livePositionColumns.brokerTicket, ticket)),
-    limit: 1,
-  });
-  const pos = rows[0];
-  if (!pos) { res.status(404).json({ error: "POSITION_NOT_FOUND", ...envelope() }); return; }
+  const choice = await findLivePositionByTicket({ userId, ticket, positionRowId: positionRowIdFrom(req.body) });
+  if (!choice.ok) { res.status(409).json({ error: choice.reason, detail: AMBIGUOUS_TICKET_DETAIL, ...(await envelope()) }); return; }
+  const pos = choice.row;
+  if (!pos) { res.status(404).json({ error: "POSITION_NOT_FOUND", ...(await envelope()) }); return; }
+  if (settledClosed(pos)) { res.status(409).json({ error: "POSITION_ALREADY_CLOSED", ...(await envelope()) }); return; }
   const draft = await draftTrade({ mode: "LIVE", kind: "OPS" }, {
     userId,
     commandType: "CLOSE_LIVE_POSITION",
     brokerTicket: ticket,
+    positionRowId: pos.id,
     symbol: pos.symbol,
     side: pos.side === "SELL" ? "SELL" : "BUY",
     volume: Number(pos.volume),
     sourcePage: "TRADES_LIVE_SHARED_CLOSE",
   });
-  if (!draft.ok) { res.status(409).json({ ...draft, ...envelope() }); return; }
+  if (!draft.ok) { res.status(409).json({ ...draft, ...(await envelope()) }); return; }
   const conf = await confirmTrade({ mode: "LIVE" }, { userId, commandId: draft.command.commandId });
-  if (!conf.ok) { res.status(409).json({ ...conf, commandId: draft.command.commandId, ...envelope() }); return; }
+  if (!conf.ok) { res.status(409).json({ ...conf, commandId: draft.command.commandId, ...(await envelope()) }); return; }
   const disp = await dispatchTrade({ mode: "LIVE" }, { userId, commandId: draft.command.commandId });
-  res.status(disp.ok ? 200 : 409).json({ ...disp, commandId: draft.command.commandId, ...envelope() });
+  res.status(disp.ok ? 200 : 409).json({ ...disp, commandId: draft.command.commandId, ...(await envelope()) });
 });
 
 // ── POST /positions/:ticket/modify — SL/TP modify.
@@ -621,30 +624,30 @@ router.post("/trades/live-shared/positions/:ticket/modify", requireUser, async (
   const newStopLoss = b.stopLoss != null ? Number(b.stopLoss) : null;
   const newTakeProfit = b.takeProfit != null ? Number(b.takeProfit) : null;
   if (newStopLoss == null && newTakeProfit == null) {
-    res.status(400).json({ error: "NO_FIELDS_TO_MODIFY", detail: "Provide stopLoss and/or takeProfit", ...envelope() });
+    res.status(400).json({ error: "NO_FIELDS_TO_MODIFY", detail: "Provide stopLoss and/or takeProfit", ...(await envelope()) });
     return;
   }
-  const rows = await livePositionLedger.read({
-    where: and(eq(livePositionColumns.userId, userId), eq(livePositionColumns.brokerTicket, ticket)),
-    limit: 1,
-  });
-  const pos = rows[0];
-  if (!pos) { res.status(404).json({ error: "POSITION_NOT_FOUND", ...envelope() }); return; }
+  const choice = await findLivePositionByTicket({ userId, ticket, positionRowId: positionRowIdFrom(req.body) });
+  if (!choice.ok) { res.status(409).json({ error: choice.reason, detail: AMBIGUOUS_TICKET_DETAIL, ...(await envelope()) }); return; }
+  const pos = choice.row;
+  if (!pos) { res.status(404).json({ error: "POSITION_NOT_FOUND", ...(await envelope()) }); return; }
+  if (settledClosed(pos)) { res.status(409).json({ error: "POSITION_ALREADY_CLOSED", ...(await envelope()) }); return; }
   const draft = await draftTrade({ mode: "LIVE", kind: "OPS" }, {
     userId,
     commandType: "MODIFY_LIVE_SLTP",
     brokerTicket: ticket,
+    positionRowId: pos.id,
     symbol: pos.symbol,
     side: pos.side === "SELL" ? "SELL" : "BUY",
     volume: Number(pos.volume),
     newStopLoss, newTakeProfit,
     sourcePage: "TRADES_LIVE_SHARED_MODIFY",
   });
-  if (!draft.ok) { res.status(409).json({ ...draft, ...envelope() }); return; }
+  if (!draft.ok) { res.status(409).json({ ...draft, ...(await envelope()) }); return; }
   const conf = await confirmTrade({ mode: "LIVE" }, { userId, commandId: draft.command.commandId });
-  if (!conf.ok) { res.status(409).json({ ...conf, commandId: draft.command.commandId, ...envelope() }); return; }
+  if (!conf.ok) { res.status(409).json({ ...conf, commandId: draft.command.commandId, ...(await envelope()) }); return; }
   const disp = await dispatchTrade({ mode: "LIVE" }, { userId, commandId: draft.command.commandId });
-  res.status(disp.ok ? 200 : 409).json({ ...disp, commandId: draft.command.commandId, ...envelope() });
+  res.status(disp.ok ? 200 : 409).json({ ...disp, commandId: draft.command.commandId, ...(await envelope()) });
 });
 
 // Project arx_live_commands rows into a strict user-facing DTO. We use an
@@ -683,7 +686,7 @@ router.get("/trades/live-shared/commands", requireUser, async (req, res) => {
   if (!userId) { res.status(401).json({ error: "AUTH_REQUIRED" }); return; }
   const limit = req.query.limit ? Number(req.query.limit) : 50;
   const rows = await listMyLiveCommands({ userId, limit });
-  res.json({ commands: rows.map(r => projectCommandForUser(r as Record<string, unknown>)), ...envelope() });
+  res.json({ commands: rows.map(r => projectCommandForUser(r as Record<string, unknown>)), ...(await envelope()) });
 });
 
 // ── GET /commands/:commandId — per-user single (read-only).
@@ -691,8 +694,8 @@ router.get("/trades/live-shared/commands/:commandId", requireUser, async (req, r
   const userId = uid(req);
   if (!userId) { res.status(401).json({ error: "AUTH_REQUIRED" }); return; }
   const cmd = await getMyLiveCommand(userId, String(req.params.commandId));
-  if (!cmd) { res.status(404).json({ error: "COMMAND_NOT_FOUND", ...envelope() }); return; }
-  res.json({ command: projectCommandForUser(cmd as unknown as Record<string, unknown>), ...envelope() });
+  if (!cmd) { res.status(404).json({ error: "COMMAND_NOT_FOUND", ...(await envelope()) }); return; }
+  res.json({ command: projectCommandForUser(cmd as unknown as Record<string, unknown>), ...(await envelope()) });
 });
 
 // ── GET /attributions — per-user attribution rows (read-only).
@@ -704,7 +707,7 @@ router.get("/trades/live-shared/attributions", requireUser, async (req, res) => 
     .where(eq(sharedTradeAttributionTable.userId, userId))
     .orderBy(desc(sharedTradeAttributionTable.id))
     .limit(limit);
-  res.json({ attributions: rows, ...envelope() });
+  res.json({ attributions: rows, ...(await envelope()) });
 });
 
 // ── GET /suggest-sltp — advisory SL/TP suggestion (READ-ONLY) ────────────
@@ -740,9 +743,9 @@ router.get("/trades/live-shared/suggest-sltp", requireUser, async (req, res) => 
 
   const symbolRaw = typeof req.query.symbol === "string" ? req.query.symbol.trim() : "";
   const sideRaw = typeof req.query.side === "string" ? req.query.side.trim().toUpperCase() : "";
-  if (!symbolRaw) { res.status(400).json({ ok: false, error: "MISSING_SYMBOL", ...envelope() }); return; }
+  if (!symbolRaw) { res.status(400).json({ ok: false, error: "MISSING_SYMBOL", ...(await envelope()) }); return; }
   if (sideRaw !== "BUY" && sideRaw !== "SELL") {
-    res.status(400).json({ ok: false, error: "INVALID_SIDE", ...envelope() }); return;
+    res.status(400).json({ ok: false, error: "INVALID_SIDE", ...(await envelope()) }); return;
   }
   const side = sideRaw as "BUY" | "SELL";
   const entryParam = typeof req.query.entry === "string" && req.query.entry.trim()
@@ -760,7 +763,7 @@ router.get("/trades/live-shared/suggest-sltp", requireUser, async (req, res) => 
     res.status(200).json({
       ok: false, reason: "MARKET_DATA_UNAVAILABLE",
       userMessage: "Couldn't reach a live feed to compute a suggestion. Enter SL/TP manually.",
-      ...envelope(),
+      ...(await envelope()),
     });
     return;
   }
@@ -779,7 +782,7 @@ router.get("/trades/live-shared/suggest-sltp", requireUser, async (req, res) => 
       ok: false, reason: "INSUFFICIENT_CANDLES",
       userMessage: routed.userMessage
         ?? "Not enough recent market data to suggest SL/TP. Enter them manually.",
-      ...envelope(),
+      ...(await envelope()),
     });
     return;
   }
@@ -791,7 +794,7 @@ router.get("/trades/live-shared/suggest-sltp", requireUser, async (req, res) => 
     res.status(200).json({
       ok: false, reason: "INSUFFICIENT_CANDLES",
       userMessage: "Market volatility could not be measured. Enter SL/TP manually.",
-      ...envelope(),
+      ...(await envelope()),
     });
     return;
   }
@@ -867,7 +870,7 @@ router.get("/trades/live-shared/suggest-sltp", requireUser, async (req, res) => 
     // (a broker-stamped bar with no measured broker-clock offset).
     lastCandleOpenedAt,
     note,
-    ...envelope(),
+    ...(await envelope()),
   });
 });
 
@@ -894,12 +897,12 @@ router.get("/trades/live-shared/execution-preview", requireUser, async (req, res
   const sideRaw = typeof req.query.side === "string" ? req.query.side.trim().toUpperCase() : "";
   const orderTypeRaw = typeof req.query.orderType === "string"
     ? req.query.orderType.trim().toUpperCase() : "MARKET";
-  if (!symbolRaw) { res.status(400).json({ ok: false, error: "MISSING_SYMBOL", ...envelope() }); return; }
+  if (!symbolRaw) { res.status(400).json({ ok: false, error: "MISSING_SYMBOL", ...(await envelope()) }); return; }
   if (sideRaw !== "BUY" && sideRaw !== "SELL") {
-    res.status(400).json({ ok: false, error: "INVALID_SIDE", ...envelope() }); return;
+    res.status(400).json({ ok: false, error: "INVALID_SIDE", ...(await envelope()) }); return;
   }
   if (orderTypeRaw !== "MARKET" && orderTypeRaw !== "LIMIT" && orderTypeRaw !== "STOP") {
-    res.status(400).json({ ok: false, error: "INVALID_ORDER_TYPE", ...envelope() }); return;
+    res.status(400).json({ ok: false, error: "INVALID_ORDER_TYPE", ...(await envelope()) }); return;
   }
   const side = sideRaw as ExecutionPreviewSide;
   const orderType = orderTypeRaw as ExecutionOrderType;
@@ -934,7 +937,7 @@ router.get("/trades/live-shared/execution-preview", requireUser, async (req, res
     maxSpreadPoints,
   });
 
-  res.json({ ok: true, preview, ...envelope() });
+  res.json({ ok: true, preview, ...(await envelope()) });
 });
 
 export default router;

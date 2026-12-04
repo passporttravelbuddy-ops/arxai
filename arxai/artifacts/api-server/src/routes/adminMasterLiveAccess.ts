@@ -874,17 +874,20 @@ router.post("/admin/traders/:userId/approve-live", async (req, res) => {
 
   // ── Honest force-arm on full activation (audited operator bypass) ──────
   let forceArmed = false;
+  let forceArmRefusal: string | null = null;
   if (wantsFull) {
     try {
-      await adminForceArmLiveForUser({
+      const arm = await adminForceArmLiveForUser({
         userId: targetUserId,
         adminId: admin.id,
         maxLotConfirmed: outcome.after.maxLot ?? 0.01,
         dailyLossLimitConfirmed: outcome.after.dailyLossLimitUsd ?? 10,
         ip: req.ip ?? null,
       });
-      forceArmed = true;
+      forceArmed = arm.ok;
+      forceArmRefusal = arm.ok ? null : arm.reason;
     } catch (err) {
+      forceArmRefusal = "FORCE_ARM_ERROR";
       req.log?.error(
         { err, targetUserId },
         "approve-live force-arm failed (approval already committed)",
@@ -901,6 +904,7 @@ router.post("/admin/traders/:userId/approve-live", async (req, res) => {
     fullLiveActivation: wantsFull,
     sharedBridgeAttached,
     forceArmed,
+    forceArmRefusal,
     state,
   });
 });
@@ -1092,21 +1096,26 @@ router.post("/admin/traders/bulk-activate-approved-live", async (req, res) => {
       }
 
       // ── Honest force-arm on full activation (audited) ───────────────────
+      let armed = false;
+      let armRefusal: string | null = null;
       if (wantsFull) {
         try {
           const armState = await buildApprovedTraderLiveState(targetUserId, {
             includeBridgeHeartbeat: false,
           });
-          await adminForceArmLiveForUser({
+          const arm = await adminForceArmLiveForUser({
             userId: targetUserId,
             adminId: admin.id,
             maxLotConfirmed: armState.maxLot ?? 0.01,
             dailyLossLimitConfirmed: armState.dailyLossLimitUsd ?? 10,
             ip: req.ip ?? null,
           });
-          summary.fullyActivated++;
+          armed = arm.ok;
+          armRefusal = arm.ok ? null : arm.reason;
+          if (armed) summary.fullyActivated++; else summary.forceArmFailed++;
         } catch (err) {
           summary.forceArmFailed++;
+          armRefusal = "FORCE_ARM_ERROR";
           req.log?.error({ err, targetUserId }, "bulk repair force-arm failed");
         }
       }
@@ -1117,8 +1126,8 @@ router.post("/admin/traders/bulk-activate-approved-live", async (req, res) => {
       });
       results.push({
         userId: targetUserId,
-        outcome: wantsFull ? "FULLY_ACTIVATED" : "REPAIRED",
-        blockingReasonCode: finalState.blockingReasonCode,
+        outcome: !wantsFull ? "REPAIRED" : armed ? "FULLY_ACTIVATED" : "REPAIRED_NOT_ARMED",
+        blockingReasonCode: armRefusal ?? finalState.blockingReasonCode,
       });
     } catch (err) {
       summary.errors++;

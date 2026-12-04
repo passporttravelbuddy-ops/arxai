@@ -23,6 +23,7 @@
 //   - No raw tokens, no apiKeyHash, no account passwords are ever
 //     accepted as payload or written to the table.
 
+import { connectionAccount, demoCommandAccount, sameBrokerAccountRef, type BrokerAccountRef } from "../positions/ticketAccount.js";
 import { getConnection, listUserConnections } from "../brokerHub/connections.js";
 import { and, asc, eq, isNull, lt } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
@@ -48,8 +49,10 @@ import {
   checkMasterExposure,
   buildArxOrderComment,
 } from "./masterBridgeRouting.js";
+import { freezeAtiDemoConfirmationQuote } from "./atiCostEvidence.js";
 import { recordSecurityEvent } from "../security/events.js";
-import { cancelPendingTicket, normaliseDemoPendingPayload } from "./demoPendingOrder.js";
+import { cancelPendingTicket, demoPendingExpired, normaliseDemoPendingPayload } from "./demoPendingOrder.js";
+import { canonicaliseDemoPayload } from "./demoCommandPayload.js";
 import { selectExpirableSentRows } from "./demoBridgeContract.js";
 
 function maskAccountLogin(login: string | null | undefined): string | null {
@@ -92,6 +95,12 @@ export async function createDraftCommand(args: DraftCommandArgs): Promise<QueueO
   if (!isAcceptablePayload(args.payload)) {
     return { ok: false, reason: "INVALID_PAYLOAD" };
   }
+  // One size, stop, target and ticket: the governor judges exactly what the EA
+  // is served (demoCommandPayload.ts). Conflicting aliases are refused here.
+  const canonical = canonicaliseDemoPayload(args.commandType, args.payload);
+  if (!canonical.ok) return { ok: false, reason: canonical.reason };
+  args = { ...args, payload: canonical.payload };
+  let cancelAccount: BrokerAccountRef | null = null;
   // Pending orders: validate against the server's MT5 order rules and shape
   // the payload the v1.32 EA reads. A cancel may only name the trader's own
   // order that is resting at the broker (PLACED_DEMO).
@@ -102,8 +111,13 @@ export async function createDraftCommand(args: DraftCommandArgs): Promise<QueueO
   } else if (args.commandType === "CANCEL_PENDING_ORDER") {
     const ticket = cancelPendingTicket(args.payload);
     if (!ticket) return { ok: false, reason: "ORDER_TICKET_REQUIRED" };
-    const placed = await findPlacedPendingOrder(args.userId, ticket);
-    if (!placed) return { ok: false, reason: "PENDING_ORDER_NOT_FOUND" };
+    const found = await findPlacedPendingOrders(args.userId, ticket,
+      typeof args.payload["placeCommandId"] === "string" ? args.payload["placeCommandId"] : null);
+    if (found.length === 0) return { ok: false, reason: "PENDING_ORDER_NOT_FOUND" };
+    // The same order ticket on two accounts: refused unless the entry is named.
+    if (found.length > 1) return { ok: false, reason: "AMBIGUOUS_ORDER_TICKET" };
+    const placed = found[0]!;
+    cancelAccount = demoCommandAccount(placed);
     const p = (placed.payload ?? {}) as Record<string, unknown>;
     args = {
       ...args,
@@ -161,6 +175,11 @@ export async function createDraftCommand(args: DraftCommandArgs): Promise<QueueO
   const conn = await getConnection(activeBridgeId);
   if (!conn) {
     return { ok: false, reason: "NO_ACTIVE_DEMO_BRIDGE:RACE_BRIDGE_GONE" };
+  }
+  // A cancel must reach the account its order rests on.
+  if (cancelAccount != null && sameBrokerAccountRef(cancelAccount, routedViaMaster
+    ? { bridgeConnectionId: conn.id, accountLogin: null, brokerServer: null } : { ...connectionAccount(conn), brokerServer: null }) === false) {
+    return { ok: false, reason: "PENDING_ORDER_ON_ANOTHER_ACCOUNT" };
   }
   // Command-specific EA minimum (pending orders need v1.32). Refused before a
   // row exists, so the trader sees why instead of an EA UNKNOWN_COMMAND.
@@ -265,6 +284,10 @@ export async function createDraftCommand(args: DraftCommandArgs): Promise<QueueO
       accountLogin: accountLoginForAudit,
       commandType: args.commandType,
       payload: enrichedPayload,
+      // Set here: created_at has no time zone, so a database default would be
+      // the session's local time and the duplicate window would miss it.
+      createdAt: now,
+      updatedAt: now,
       status: "USER_CONFIRMATION_REQUIRED",
       safetyGateSnapshot: snapshot,
       confirmedAt: null,
@@ -311,9 +334,9 @@ export async function createDraftCommand(args: DraftCommandArgs): Promise<QueueO
   return { ok: true, command: row };
 }
 
-/** The trader's PLACE_PENDING_ORDER row whose order rests at the broker under `ticket`. */
-export async function findPlacedPendingOrder(userId: number, ticket: string): Promise<Mt5DemoCommand | null> {
-  const rows = await db
+/** The trader's PLACE_PENDING_ORDER rows whose order rests at the broker under `ticket` (one per account). */
+export async function findPlacedPendingOrders(userId: number, ticket: string, placeCommandId: string | null = null): Promise<Mt5DemoCommand[]> {
+  return db
     .select()
     .from(mt5DemoCommandsTable)
     .where(and(
@@ -321,14 +344,14 @@ export async function findPlacedPendingOrder(userId: number, ticket: string): Pr
       eq(mt5DemoCommandsTable.brokerTicket, ticket),
       eq(mt5DemoCommandsTable.commandType, "PLACE_PENDING_ORDER"),
       eq(mt5DemoCommandsTable.status, "PLACED_DEMO"),
+      placeCommandId ? eq(mt5DemoCommandsTable.commandId, placeCommandId) : undefined,
     ))
-    .limit(1);
-  return rows[0] ?? null;
+    .limit(10);
 }
 
-/** The trader's demo pending orders resting at the broker, oldest first. */
+/** The trader's demo pending orders resting at the broker (not past their own expiration), oldest first. */
 export async function listPlacedPendingOrders(userId: number): Promise<Mt5DemoCommand[]> {
-  return db
+  const rows = await db
     .select()
     .from(mt5DemoCommandsTable)
     .where(and(
@@ -338,6 +361,7 @@ export async function listPlacedPendingOrders(userId: number): Promise<Mt5DemoCo
     ))
     .orderBy(asc(mt5DemoCommandsTable.id))
     .limit(100);
+  return rows.filter((r) => !demoPendingExpired(r.payload));
 }
 
 async function loadOwnedCommand(userId: number, commandId: string): Promise<Mt5DemoCommand | null> {
@@ -472,6 +496,8 @@ export async function confirmCommand(args: {
   });
 
   const now = new Date();
+  const confirmationQuote = row.commandType === "PLACE_MARKET_ORDER" && !row.routedViaMaster
+    ? freezeAtiDemoConfirmationQuote((row.payload as Record<string, unknown> | null)?.symbol, args.userId, row.bridgeConnectionId, +now) : null;
   const approved = await transitionTo(row, "DEMO_APPROVED", {
     confirmedAt: now,
     approvedAt: now,
@@ -496,6 +522,7 @@ export async function confirmCommand(args: {
         bridgeConnectionId: row.bridgeConnectionId,
         canDispatchToMt5: false,
         safetyGateSnapshot: snapshot,
+        ...(confirmationQuote && { atiConfirmationQuote: confirmationQuote }),
         result: "APPROVED",
         reason: "USER_CONFIRMED",
       },

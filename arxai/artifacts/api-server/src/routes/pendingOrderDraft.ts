@@ -17,7 +17,7 @@
 //     MT5 returns a real ticket.
 
 import { classifyHeartbeatAt, heartbeatIsOnline } from "../lib/brokerHub/freshness.js";
-import { listUserConnections } from "../lib/brokerHub/connections.js";
+import { getUserPrimaryConnection } from "../lib/brokerHub/connections.js";
 import { Router, type IRouter, type Request } from "express";
 import { db } from "@workspace/db";
 import { tradeActionRequestsTable } from "@workspace/db/schema";
@@ -250,9 +250,9 @@ router.post("/me/pending-order-draft", async (req, res): Promise<void> => {
   //    Unreadable → refuse to save rather than guess a reason.
   let draftStatus: { pendingStatus: PendingSubmitStatus; reason: string };
   try {
-    const connRows = await listUserConnections(userId, { order: "oldest", limit: 1 });
+    const draftConn = await getUserPrimaryConnection(userId);
     const resolved = resolveRoutePendingStatus(
-      connRows[0] ?? null,
+      draftConn,
       orderType === "BUY_STOP_LIMIT" || orderType === "SELL_STOP_LIMIT",
       Date.now(),
     );
@@ -345,8 +345,7 @@ router.get("/me/pending-order-drafts", async (req, res): Promise<void> => {
     let bridgeCheckedAt: string | null = null;
     let bridgeCheckError: string | null = null;
     try {
-      const connRows = await listUserConnections(userId, { order: "oldest", limit: 1 });
-      conn = connRows[0] ?? null;
+      conn = await getUserPrimaryConnection(userId);
       bridgeCheckedAt = new Date().toISOString();
     } catch (e) {
       req.log?.warn?.({ err: (e as Error).message, userId }, "pending-order-drafts bridge read failed");
@@ -463,8 +462,7 @@ router.get("/me/bridge-capabilities", async (req, res): Promise<void> => {
   if (!userId) { res.status(401).json({ ok: false, error: "unauthorized", ...SAFETY }); return; }
 
   try {
-    const rows = await listUserConnections(userId, { order: "oldest", limit: 1 });
-    const conn = rows[0] ?? null;
+    const conn = await getUserPrimaryConnection(userId);
     // Honest "what would the submit endpoint say right now" probe — the same
     // resolver (and reason) the submit route and draft save use.
     const { status: probe, reason: probeReason, bridgeConnected, caps, lastHb } =
@@ -530,8 +528,7 @@ router.post("/me/pending-order-draft/:id/submit", async (req, res): Promise<void
       return;
     }
 
-    const connRows = await listUserConnections(userId, { order: "oldest", limit: 1 });
-    const conn = connRows[0] ?? null;
+    const conn = await getUserPrimaryConnection(userId);
     const needsStopLimit =
       draft.orderType === "BUY_STOP_LIMIT" || draft.orderType === "SELL_STOP_LIMIT";
 

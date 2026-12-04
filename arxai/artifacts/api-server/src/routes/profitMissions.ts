@@ -526,6 +526,8 @@ function serializeProposal(row: MissionProposalRow) {
       entryPrice: (entry.entryPrice as number | null) ?? null,
       entryZoneLow: (entry.entryZoneLow as number | null) ?? null,
       entryZoneHigh: (entry.entryZoneHigh as number | null) ?? null,
+      ...(typeof entry.confirmationClose === "number" && Number.isFinite(entry.confirmationClose) && entry.confirmationClose > 0
+        ? { confirmationClose: entry.confirmationClose } : {}),
     },
     riskPlan: {
       stopLoss: (risk.stopLoss as number | null) ?? null,
@@ -1028,6 +1030,9 @@ function sendTestingFailure(res: import("express").Response, r: Extract<TestingL
   switch (r.kind) {
     case "not_found":
       res.status(404).json({ error: "Mission not found" });
+      return;
+    case "unknown_timeframe":
+      res.status(400).json({ error: "Unknown backtest timeframe", allowed: r.allowed });
       return;
     case "unknown_strategy":
       res.status(400).json({ error: "Unknown strategy", allowed: r.allowed });

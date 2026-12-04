@@ -55,7 +55,7 @@ function readyInput(): UnifiedLiveReadinessInput {
     armed: true,
     serverLiveExecutionOn: true,
     killSwitchEngaged: false,
-    platformStopSources: [],
+    platformStopSources: [], liveVenueOpen: true, brokerControlBlocks: [],
     riskProfileReady: true,
     bridgeMode: "MASTER_LIVE_SHARED",
     bridgeHeartbeatFresh: true,

@@ -5,10 +5,15 @@
  * ARX AI — Analyze. Risk. eXecute. — API
  * OpenAPI spec version: 0.1.0
  */
+import type { NewsIntelligencePackRecentHeadlinesItemTimeBasis } from "./newsIntelligencePackRecentHeadlinesItemTimeBasis";
+import type { NewsIntelligencePackRecentHeadlinesItemVerification } from "./newsIntelligencePackRecentHeadlinesItemVerification";
 
 export type NewsIntelligencePackRecentHeadlinesItem = {
   headline: string;
   source: string;
   url: string | null;
   publishedAt: string;
+  observedAt?: string;
+  timeBasis?: NewsIntelligencePackRecentHeadlinesItemTimeBasis;
+  verification?: NewsIntelligencePackRecentHeadlinesItemVerification;
 };

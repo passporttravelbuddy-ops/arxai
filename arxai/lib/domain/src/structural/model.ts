@@ -1,8 +1,11 @@
-import { CAUSES, STRUCTURAL_VERSION, scenarioIndex, scenarioOf, type Mass, type Triple, type StructuralBar,
+import { FORECAST_HORIZONS, CAUSES, STRUCTURAL_VERSION, scenarioIndex, scenarioOf, type Mass, type Triple, type StructuralBar,
   type StructuralEvent, type DataOrigin, type StructuralForecast, type GhostPath } from "./contracts.js";
 import { observeStructure, structuralFeatures, validateBars, barStepMs } from "./observer.js";
 import { softmax, hazardsToMass, probabilities, brier, reallocateEarly, prebreakCandidate, horizonsFromMass } from "./math.js";
-import { analogTrajectories, chooseRangeEngine, type RangeEngineChoice } from "./learning.js";
+import { analogTrajectories, historicalNeighbors, forecastRoutes, choosePriceEstimate, estimatePrice, chooseRangeEngine, type RangeEngineChoice } from "./learning.js";
+import { deseasonalisedLevels, fitVolRangeProfile, seasonalBandAt, seasonalVolatilityBand, type VolRangeProfile } from "./volRange.js";
+import { ATI_SPECIALIST_VERSION, specialistFeatures, specialistIds, type Specialist, type SpecialistReceipt } from "./atiSpecialists.js";
+import { hasAtiStructuralScope, readAtiEarlyBreak } from "./atiValidation.js";
 
 /** New, preregisterable implementation choices, not recovered V6.7 settings. */
 export const MODEL_POLICY = Object.freeze({ stride: 15, purgeMinutes: 60, minTraining: 80,
@@ -20,11 +23,16 @@ export interface StructuralModel {
   stepMs: number;
   availableAt: number; baseline: Mass[]; geometry: LinearHead; confirmation: LinearHead;
   prebreak: LinearHead | null; geometryGate: Gate; confirmationGate: Gate; prebreakGate: Gate;
+  atiSpecialists?: { heads: Record<Specialist, LinearHead>; frequency: Triple; trainedWindows: number; trainedThrough: number };
   training: Episode[]; partitions: Record<string, { n: number; first: number | null; last: number | null }>;
   holdout: Array<{ origin: number; eligible: boolean; baselineBrier: number; selectedBrier: number }>;
   dataQuality: { inputBars: number; acceptedEpisodes: number; rejectedWindows: number };
   /** Range engine chosen for this market; absent on older models (volatility, no direction edge). */
   rangeEngine?: RangeEngineChoice;
+  priceGates?: Record<number, ReturnType<typeof choosePriceEstimate>>;
+  /** Hour-of-week volatility profile for the VOLATILITY range, fitted on training bars only.
+   * Absent on older models and on bar sizes the research did not test (they keep the 120-bar band). */
+  volRange?: VolRangeProfile;
 }
 
 function standardize(head: LinearHead, x: number[]): number[] {
@@ -72,6 +80,71 @@ export function fitWindowCount(bars: StructuralBar[]): number {
 /** Fewest usable windows that leave MODEL_POLICY.minTraining training episodes
  * after the chronological split and purge (a test pins this to fit behaviour). */
 export const MIN_FIT_WINDOWS = 153;
+/** Consecutive bars one training window spans: 120 of history and 60 after it. */
+export const FIT_WINDOW_BARS = 180;
+/** Newest closed bars a forecast reads, which must be unbroken. */
+export const FORECAST_INPUT_BARS = 120;
+/** Lengths of the runs of consecutive bars in an ordered history, oldest
+ * first. A run ends where a bar does not open at the previous bar's close. */
+export function unbrokenRunLengths(bars: readonly StructuralBar[]): number[] {
+  const runs: number[] = [];
+  bars.forEach((b, i) => { if (i && b.openTime === bars[i - 1]!.closeTime) runs[runs.length - 1]!++; else runs.push(1); });
+  return runs;
+}
+/**
+ * The most training windows `historyBars` bars can hold when no run of
+ * consecutive bars is longer than `longestRun`. This is an upper bound, never
+ * an estimate.
+ *
+ * A run of L bars holds at most floor((L - 180) / 15) + 1 windows. For every L
+ * up to `longestRun`, that is at most L * (longestRun - 165) / (15 * longestRun).
+ * Summed over the runs, the windows are at most `historyBars` times that ratio.
+ */
+export function fitWindowCapacity(longestRun: number, historyBars: number): number {
+  const stride = MODEL_POLICY.stride;
+  if (longestRun < FIT_WINDOW_BARS || historyBars < FIT_WINDOW_BARS) return 0;
+  return Math.floor(historyBars * (longestRun - FIT_WINDOW_BARS + stride) / (stride * longestRun));
+}
+/** Facts showing a market's sessions can never hold enough training windows. */
+export interface SessionShortfall {
+  /** The longest whole session in the history: a run with a gap on both sides. */
+  longestUnbrokenBars: number;
+  /** Whole sessions the history holds. */
+  sessionsSeen: number;
+  /** The most training windows the history limit could hold with sessions that long. */
+  trainingWindowsPossible: number;
+}
+/**
+ * When a market's sessions are too short for this bar length. Even if every
+ * session were as long as the longest whole one in the history,
+ * `historyLimit` bars could not hold MIN_FIT_WINDOWS training windows. No wait
+ * or retry would let the window be forecast.
+ *
+ * Returns null when the history does not show that:
+ * - it holds no whole session yet;
+ * - the cut-off run at either end is already longer than every whole session
+ *   (a gap that will clear, or history still accumulating);
+ * - its bars are not an ordered series of whole bars of one length.
+ * Whenever the history could be fitted now, the capacity is at least its
+ * window count, so this returns null.
+ */
+export function sessionShortfall(bars: readonly StructuralBar[], historyLimit: number): SessionShortfall | null {
+  const step = bars.length ? bars[0]!.closeTime - bars[0]!.openTime : 0;
+  if (!(step > 0)) return null;
+  // Bars up to an hour sit on their own grid; H4 grids follow the venue (validateBars).
+  const grid = step <= 3_600_000 ? step : 60_000;
+  for (let i = 0; i < bars.length; i++) {
+    const b = bars[i]!, gap = i ? b.openTime - bars[i - 1]!.closeTime : 0;
+    if (b.closeTime - b.openTime !== step || gap < 0 || gap % grid !== 0) return null;
+  }
+  const runs = unbrokenRunLengths(bars), sessions = runs.slice(1, -1);
+  if (!sessions.length) return null;
+  const longest = sessions.reduce((m, n) => Math.max(m, n), 0);
+  if (runs[0]! > longest || runs.at(-1)! > longest) return null;
+  // Every run is at most `longest`, so the bars given hold at most this many windows too.
+  const possible = fitWindowCapacity(longest, Math.max(historyLimit, bars.length));
+  return possible < MIN_FIT_WINDOWS ? { longestUnbrokenBars: longest, sessionsSeen: sessions.length, trainingWindowsPossible: possible } : null;
+}
 export function makeEpisodes(bars: StructuralBar[]): Episode[] {
   if (bars.length < 180) throw new Error("INSUFFICIENT_CLOSED_HISTORY");
   const step = barStepMs(bars);
@@ -228,6 +301,17 @@ export function fitStructuralModel(bars: StructuralBar[], origin: DataOrigin): S
   // a later head. These provisional flags never leave this fitting function.
   const geometryBlend = chooseBlend(parts.selection, () => model.baseline, e => hazardPrediction(model.geometry, e.features, true), 60, false);
   model.geometryGate = { ...rejected("SELECTION_ONLY"), accepted: geometryBlend > 0, blend: geometryBlend };
+  if (hasAtiStructuralScope({ origin }) && model.stepMs === 60_000) {
+    const train = parts.train;
+    const counts = [1, 1, 1];
+    const labels = train.map((episode) => truth(episode, 15));
+    for (const y of labels) counts[y]!++;
+    const heads = Object.fromEntries(specialistIds.map((id) => [id, fitHead(train.map((episode, i) => ({
+      x: specialistFeatures[id].map((k) => episode.features[k]!), y: labels[i]!,
+    })), 3)])) as Record<Specialist, LinearHead>;
+    model.atiSpecialists = { heads, trainedWindows: train.length, trainedThrough: train.at(-1)!.origin + 15 * model.stepMs,
+      frequency: counts.map((n) => n / (train.length + 3)) as Triple };
+  }
   const confirmationBlend = chooseBlend(parts.selection, e => baseFor(model, e.features), e => hazardPrediction(model.confirmation, e.features, false), 5, true);
   model.confirmationGate = { ...rejected("SELECTION_ONLY"), accepted: confirmationBlend > 0, blend: confirmationBlend };
   const confirmationBase = (e: Episode) => {
@@ -245,8 +329,25 @@ export function fitStructuralModel(bars: StructuralBar[], origin: DataOrigin): S
   model.confirmationGate = chooseGate(parts.gate, e => baseFor(model, e.features), e => hazardPrediction(model.confirmation, e.features, false), 5, true, confirmationBlend);
   if (model.prebreak) model.prebreakGate = chooseGate(parts.gate.filter(e => e.eligible), confirmationBase,
     e => prebreakCandidate(confirmationBase(e), predictHead(model.prebreak!, e.features) as Triple), 5, true, prebreakBlend);
+  // Hour-of-week volatility profile from bars that closed by trainedThrough only,
+  // so the selection/gate setups below score it out of sample.
+  let fitEnd = 0;
+  while (fitEnd < bars.length && bars[fitEnd]!.closeTime <= trainedThrough) fitEnd++;
+  const volRange = fitVolRangeProfile(bars, fitEnd, model.stepMs);
+  let volBandAt: ((e: Episode) => ReturnType<typeof seasonalVolatilityBand>) | undefined;
+  if (volRange) {
+    model.volRange = volRange;
+    const levels = deseasonalisedLevels(bars, volRange), at = new Map(bars.map((b, i) => [b.closeTime, i]));
+    volBandAt = e => {
+      const i = at.get(e.origin);
+      return i == null ? null : seasonalVolatilityBand(levels[i]!, bars[i]!.openTime, volRange, 60);
+    };
+  }
   // Range engine and direction evidence, from the same not-fitted-on setups.
-  model.rangeEngine = chooseRangeEngine(model, [...parts.selection, ...parts.gate]);
+  model.rangeEngine = chooseRangeEngine(model, [...parts.selection, ...parts.gate], volBandAt);
+  const priceWindows = new Set(FORECAST_HORIZONS.filter(h => h.stepMs === model.stepMs).map(h => h.bars));
+  model.priceGates = Object.fromEntries([...priceWindows].map(n => [n,
+    choosePriceEstimate(model, [...parts.selection, ...parts.gate], n, MODEL_POLICY.minGate)]));
   // Untouched holdout is diagnostic only. No model/threshold writes below here.
   model.holdout = parts.holdout.map(e => {
     const p = predictMass(model, e.features, e.eligible), y = truth(e, 5);
@@ -278,7 +379,9 @@ export function ghostPaths(model: StructuralModel, history: StructuralBar[], mas
   });
 }
 export function forecastStructural(model: StructuralModel, history: StructuralBar[], origin: DataOrigin, quarantined = false,
-  horizonBars = 60, horizonId?: string): StructuralForecast {
+  horizonBars = 60, horizonId?: string,
+  /** The whole feed the forecast was read from, ending at the same bar as `history`; feeds the hour-of-week range. */
+  volHistory?: readonly StructuralBar[]): StructuralForecast {
   const asOf = history.at(-1)?.closeTime ?? NaN;
   validateBars(history, asOf);
   if (!Number.isInteger(horizonBars) || horizonBars < 1 || horizonBars > 60) throw new Error("INVALID_HORIZON");
@@ -287,13 +390,30 @@ export function forecastStructural(model: StructuralModel, history: StructuralBa
     || barStepMs(history) !== stepMs) throw new Error("MODEL_PROVENANCE_OR_TIME_MISMATCH");
   const h = history.slice(-120), features = structuralFeatures(h, asOf);
   const prediction = predictMass(model, features.values, features.eligible, quarantined);
+  const specialists = model.atiSpecialists;
+  let atiSpecialists: SpecialistReceipt | undefined;
+  if (specialists && hasAtiStructuralScope({ origin }) && horizonBars === 15 && stepMs === 60_000 && specialists.trainedThrough < asOf) {
+    const votes = Object.fromEntries(specialistIds.map((id) => [id, predictHead(specialists.heads[id],
+      specialistFeatures[id].map((k) => features.values[k]!))])) as Record<Specialist, Triple>;
+    atiSpecialists = { version: ATI_SPECIALIST_VERSION, target: "FIRST_STRUCTURAL_BREAK_15_M1", asOf, modelId: model.modelId,
+      provider: origin.provider, symbol: origin.symbol, trainedWindows: specialists.trainedWindows, trainedThrough: specialists.trainedThrough,
+      trend: features.structure.trend === 1 ? "UP" : features.structure.trend === -1 ? "DOWN" : "UNESTABLISHED",
+      frequency: specialists.frequency, probabilities: votes };
+  }
+  const seasonalBand = volHistory?.length && volHistory.at(-1)!.closeTime === asOf ? seasonalBandAt(volHistory, model.volRange, horizonBars) : null;
+  const neighbors = historicalNeighbors(model, features.values, horizonBars, asOf);
   return { version: model.version, modelId: model.modelId, asOf, origin, trainedThrough: model.trainedThrough,
+    ...(atiSpecialists ? { atiSpecialists } : {}),
+    ...(hasAtiStructuralScope({ origin }) ? { atiEarlyBreak: readAtiEarlyBreak(features.structure, asOf, stepMs) } : {}),
     featureVersion: `${model.version}:features-1`, eventDefinitionVersion: `${model.version}:events-1`,
     features: features.values, preBreakEligible: features.eligible, mode: prediction.mode, gateReason: prediction.reason,
     validation: "NOT_YET_VALIDATED", mass: prediction.mass, baselineMass: prediction.baseline,
     horizons: horizonsFromMass(prediction.mass, stepMs, [horizonBars]), paths: ghostPaths(model, h, prediction.mass, horizonBars),
-    trajectories: analogTrajectories(model, h, features.values, horizonBars), history: h,
+    trajectories: analogTrajectories(model, h, features.values, horizonBars, undefined, seasonalBand, neighbors), history: h,
+    priceEstimate: estimatePrice(quarantined ? undefined : model.priceGates?.[horizonBars], neighbors, h.at(-1)!, horizonBars, stepMs),
+    routes: forecastRoutes(neighbors, h.at(-1)!, horizonBars, stepMs),
     range: { engine: model.rangeEngine?.engine ?? "VOLATILITY", reason: model.rangeEngine?.reason ?? "TOO_FEW_TEST_SETUPS",
+      volatility: seasonalBand ? "HOUR_OF_WEEK" : "RECENT_120_BARS",
       tested: model.rangeEngine?.tested ?? 0, historyInside: model.rangeEngine?.historyInside ?? null, volatilityInside: model.rangeEngine?.volatilityInside ?? null },
     directionEdge: model.rangeEngine?.directionEdge ?? false,
     executionAuthority: "NONE", stepMs, horizonBars, ...(horizonId ? { horizonId } : {}) };

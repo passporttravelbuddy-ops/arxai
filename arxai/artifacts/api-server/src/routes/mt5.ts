@@ -2,7 +2,8 @@ import { loadNativeAccountReport } from "../lib/brokerHub/nativeAccountReportRea
 import { mt5PriceBasisEvidence } from "../lib/data/candlePriceBasisEvidence.js";
 import { mt5TickVolumeEvidence } from "../lib/data/candleVolumeEvidence.js";
 import type { Candle } from "../lib/data/types.js";
-import { normalizeTerminalResultEvidence } from "../lib/mt5/terminalResultEvidence.js";
+import { normalizeTerminalResultEvidence, refusalIsAmbiguous } from "../lib/mt5/terminalResultEvidence.js";
+import { atiCostReceiptFromResult } from "../lib/mt5/atiCostEvidence.js";
 import { projectManagementMailbox } from "../lib/mt5/managementTargetTransport.js";
 import { appendExecutionEvidence as recordExecutionEvent } from "../lib/live/executionEvidence.js";
 import { MANAGEMENT_TARGET_HEADER, managementTargetPollSupported, legacyManagementPickupPredicate, liveMirrorMailboxPickupPredicate } from "../lib/mt5/managementTargetProtocol.js";
@@ -15,7 +16,7 @@ import {
   isHeartbeatAgeSecondsFresh,
 } from "../lib/brokerHub/freshness.js";
 import { findConnectionByBridgeTokenHash, getUserActiveConnection, updateConnection, type BrokerConnectionPatch, type BrokerConnectionRecord } from "../lib/brokerHub/connections.js";
-import { applyOwnPositionSnapshot } from "../lib/mt5/executionReconciler.js";
+import { ingestOwnDemoSnapshot } from "../lib/mt5/ownDemoSnapshot.js";
 import { noteBridgeHeartbeat, scheduleGuardian } from "../lib/positionGuardian/reconcile.js";
 import { Router, type Request, type Response, type NextFunction } from "express";
 import { z } from "zod/v4";
@@ -1128,11 +1129,13 @@ router.post("/mt5/command-result", bridgeAuthPerUserOnly, async (req, res): Prom
     const conn = (req as Request & { mt5Connection: BrokerConnectionRecord }).mt5Connection;
     const body = PostMt5CommandResultBody.parse(req.body);
     const now = new Date();
-    // Preserve the FULL raw EA result body for admin/debug (requirement 4).
+    // Preserve the raw EA result for admin/debug. Account-bearing cost
+    // telemetry is verified separately and stored only in the owner receipt.
     // The EA sends a flat body, not a resultPayload wrapper, so capture the
     // whole thing rather than a (nonexistent) nested object.
     const resultPayload = (body as unknown as { resultPayload?: Record<string, unknown> }).resultPayload
       ?? ((req.body && typeof req.body === "object") ? (req.body as Record<string, unknown>) : null);
+    const { atiExecutionCostV1: _rawCost, atiCostEvidence: _storedCost, ...mailboxResult } = resultPayload ?? {};
     // T033 Phase 8 — the EA (v1.50 PostResultStruct) sends execution detail as
     // TOP-LEVEL fields on the command-result body: mt5Retcode, mt5Ticket,
     // mt5Comment, resolvedBrokerSymbol, bid/ask, etc. But PostMt5CommandResultBody
@@ -1169,16 +1172,20 @@ router.post("/mt5/command-result", bridgeAuthPerUserOnly, async (req, res): Prom
     // Acceptance/partial claims need versioned terminal evidence; otherwise
     // unknown, exactly as the direct result route treats them.
     const unproven = !terminal && ["LIVE_ACKNOWLEDGED", "LIVE_PARTIALLY_FILLED"].includes(body.status);
-    const reportedStatus = terminal?.outcome ?? (unproven ? "LIVE_UNKNOWN" : body.status);
+    const FAILURE_STATUS_RE = /fail|error|reject|expired|not_implemented|read_only|unsupported/i;
+    // A refusal whose own trade code cannot rule out an execution (timed out,
+    // part filled, placed) is not a confirmed non-execution.
+    const ambiguous = !terminal && FAILURE_STATUS_RE.test(body.status) && refusalIsAmbiguous(mt5Retcode);
+    const reportedStatus = terminal?.outcome ?? (unproven || ambiguous ? "LIVE_UNKNOWN" : body.status);
     // Failure = the EA/broker confirms NON-execution: an explicit failure or
     // rejection, the EA's own expiry refusal (v154 EXPIRED/COMMAND_EXPIRED),
     // or a refusal to run at all (v131 EA_EXECUTION_NOT_IMPLEMENTED /
     // EA_READ_ONLY_MODE_ACTIVE, UNSUPPORTED_COMMAND). None of those is ever a
     // completion.
-    const isFailed = /fail|error|reject|expired|not_implemented|read_only|unsupported/i.test(reportedStatus);
+    const isFailed = FAILURE_STATUS_RE.test(reportedStatus);
     // Versioned reports use only actual broker evidence, never requestedVolume.
-    const fillPrice = terminal ? terminal.fillPrice : unproven ? null : num(raw["fillPrice"] ?? raw["price"] ?? rp["fillPrice"]);
-    const filledLotSize = terminal ? terminal.executedVolume : unproven ? null : num(raw["filledLotSize"] ?? raw["requestedVolume"] ?? rp["filledLotSize"]);
+    const fillPrice = terminal ? terminal.fillPrice : unproven || ambiguous ? null : num(raw["fillPrice"] ?? raw["price"] ?? rp["fillPrice"]);
+    const filledLotSize = terminal ? terminal.executedVolume : unproven || ambiguous ? null : num(raw["filledLotSize"] ?? raw["requestedVolume"] ?? rp["filledLotSize"]);
     const rawTicket = raw["mt5Ticket"] ?? raw["mt5OrderTicket"] ?? rp["mt5OrderTicket"] ?? rp["orderTicket"];
     // mt5Ticket=0 from the EA means "no ticket" (rejections) — treat 0 as null.
     const mt5OrderTicket = (rawTicket != null && String(rawTicket) !== "0") ? String(rawTicket) : null;
@@ -1192,7 +1199,7 @@ router.post("/mt5/command-result", bridgeAuthPerUserOnly, async (req, res): Prom
       status: reportedStatus,
       detail: body.detail ?? null,
       errorMessage: isFailed ? (body.detail ?? null) : null,
-      resultPayload,
+      resultPayload: resultPayload ? mailboxResult : null,
       mt5Retcode,
       brokerMessage,
       fillPrice,
@@ -1375,6 +1382,7 @@ router.post("/mt5/command-result", bridgeAuthPerUserOnly, async (req, res): Prom
           commandId: liveCommandId,
           outcome: liveOutcome,
           terminalResultEvidence: terminal?.evidence,
+          atiCostEvidence: conn.userId === liveOwnerUserId ? atiCostReceiptFromResult(raw, conn, "LIVE") : null,
           reportingBridgeConnectionId: conn.id,
           reportedExecutionIdentity: (await import("../lib/selfTrade/managementConsumers.js")).reportedManagementIdentity(raw, rp),
           brokerTicket: liveBrokerTicket,
@@ -1509,6 +1517,20 @@ router.post("/mt5/sync-account", bridgeAuthPerUserOnly, async (req, res) => {
 });
 
 // Phase 28-MT5-VPS-fix — per-user-only on all EA-facing endpoints.
+/** The trader's own demo positions from their EA's list. Never fails the EA's request. */
+async function recordOwnDemoPositions(
+  conn: BrokerConnectionRecord, positions: Parameters<typeof ingestOwnDemoSnapshot>[1], log: Request["log"],
+): Promise<number> {
+  try {
+    const r = await ingestOwnDemoSnapshot(conn, positions);
+    if (r.tracked && conn.userId != null) scheduleGuardian("DEMO", conn.userId, null, "snapshot");
+    return r.refreshed;
+  } catch (e) {
+    log.error({ err: e, bridgeConnectionId: conn.id }, "own_demo_positions_not_recorded");
+    return 0;
+  }
+}
+
 router.post("/mt5/sync-positions", bridgeAuthPerUserOnly, async (req, res) => {
   try {
     const body = Mt5SyncPositionsBody.parse(req.body);
@@ -1518,6 +1540,9 @@ router.post("/mt5/sync-positions", bridgeAuthPerUserOnly, async (req, res) => {
       positions: body.positions,
       lastSyncAt: new Date(),
     }).where(eq(mt5StateTable.id, state.id));
+    // The shipped EAs post here, not to /mt5/sync-positions-per-user: without
+    // this a filled demo order never becomes a tracked position.
+    if (syncConn) await recordOwnDemoPositions(syncConn, body.positions, req.log);
     // Task #1 — positions affect totalUserUnrealizedPnl; refresh pool.
     void (async () => {
       try {
@@ -2183,18 +2208,13 @@ router.post("/mt5/sync-positions-per-user", bridgeAuthPerUserOnly, async (req, r
       // owned by the system bridge. The snapshot is broker truth for this
       // trader's own tracked positions: refresh them, then let the Position
       // Guardian verify every governed stop against it.
-      let refreshed = 0;
-      if (conn.userId != null) {
-        try {
-          refreshed = await applyOwnPositionSnapshot(conn.userId, body.positions);
-          scheduleGuardian("DEMO", conn.userId, null, "snapshot");
-        } catch (e) {
-          req.log.warn({ err: e }, "sync_positions_per_user_own_snapshot_failed");
-        }
-      }
+      const refreshed = await recordOwnDemoPositions(conn, body.positions, req.log);
       res.json({ received: true, isMaster: false, unattributedRecorded: 0, unattributedSkipped: 0, positionsRefreshed: refreshed });
       return;
     }
+
+    // A master's owner may also hold their own governed demo orders on it.
+    await recordOwnDemoPositions(conn, body.positions, req.log);
 
     // Master path. For each reported position, check if a
     // shared_trade_attribution row exists by mt5PositionTicket. If not, the

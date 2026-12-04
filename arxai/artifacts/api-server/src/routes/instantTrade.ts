@@ -82,6 +82,7 @@ const IntentSchema = z.object({
   stopLimitPrice: z.number().positive().nullable().optional(),
   expiration: z.string().datetime().nullable().optional(),
   positionId: z.string().min(1).max(64).optional(),
+  positionRowId: z.number().int().positive().optional(),
   newStopLoss: z.number().nullable().optional(),
   newTakeProfit: z.number().nullable().optional(),
   // CLOSE only: reduce this many lots (partial close). Absent / >= the full

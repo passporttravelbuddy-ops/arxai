@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { resolveArxMarket } from "@workspace/domain/market";
 import type { MarketCandlesResult, MarketQuoteResult } from "./data/marketDataRouter.js";
+import type { ChartIntelligenceState } from "./data/chart/chartIntelligence.js";
 import type { Candle } from "./data/types.js";
 import { normalizeCandles, sourceModeFromProvider, providerCandleTimeBasis } from "./data/chart/candleNormalization.js";
 import { normalizeChartTimeframe, timeframeMs, barIntervalDistance, calendarAwareTrailingIntervals } from "./data/chart/timeframes.js";
@@ -10,6 +11,28 @@ import { classifyQuoteFreshness } from "./data/freshness.js";
 // omits them. The value is an opaque digest, never raw account/bridge IDs.
 const sourceBinding: unique symbol = Symbol("scannerSourceBinding");
 type SourceBound = { [sourceBinding]?: string };
+
+export function chartDescribesClosedBar(chart: ChartIntelligenceState | null, provider: string | null | undefined, bar: Candle | undefined): boolean {
+  const checked = chart?.latestClosedCandle;
+  return !!(chart && chart.truthState.source === provider && checked && bar &&
+    checked.openTime === bar.time && checked.open === bar.open && checked.high === bar.high &&
+    checked.low === bar.low && checked.close === bar.close);
+}
+
+export function chartMatchesClosedBar(chart: ChartIntelligenceState | null, provider: string | null | undefined, bar: Candle | undefined): boolean {
+  return !!chart?.aiUsable && chartDescribesClosedBar(chart, provider, bar);
+}
+
+/** Prefer the longer chart when both describe the scanner's bar, including
+ * when its gate denies confirmation. A gate verdict never selects the cache. */
+export function selectScannerChartContext<T extends { state: ChartIntelligenceState }>(
+  longer: T | null, shorter: T | null, provider: string | null | undefined, bar: Candle | undefined,
+): T | null {
+  for (const context of [longer, shorter]) {
+    if (context && chartDescribesClosedBar(context.state, provider, bar)) return context;
+  }
+  return null;
+}
 
 export function scannerSourceIdentity(result: Pick<MarketCandlesResult, "primaryProvider" | "provenance">): string {
   const p = result.provenance;

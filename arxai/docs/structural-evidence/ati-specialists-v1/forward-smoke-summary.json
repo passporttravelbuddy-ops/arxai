@@ -1,0 +1,51 @@
+{
+  "scope": "TWO_OVERLAPPING_OPERATIONAL_CHECKS",
+  "provider": "deriv_public",
+  "symbol": "V75",
+  "policy": "ati-structural-specialists-m1-15-v1",
+  "payloadSha256": "9770b2aa73b404368d5c642febce9c17c1ec24c0f88509f991a82671d44b1e2c",
+  "checks": [
+    {
+      "id": "structural-227e7312065e0be9e7abb388e688e1498da120e0c23b95f5744d1f8d58a49b92",
+      "modelId": "arx-v6.7-implementation-1:deriv_public:V75:1795364820000:7e4c256fc9e0fb0e359f5386ca8ab9b85a1c723e3be8f3936f3d46d20dda044b",
+      "asOf": "2026-11-24T05:47:00.000Z",
+      "issuedAt": "2026-11-24T05:47:47.719Z",
+      "recordedAt": "2026-11-24T05:47:47.720Z",
+      "outcome": "NEITHER",
+      "trainWindows": 173,
+      "poolBrier": 0.8927162681020204,
+      "incumbentBrier": 0.9672428652731242,
+      "frequencyBrier": 0.7939695247933884,
+      "priced": 0,
+      "unavailable": [
+        "NO_ISSUANCE_QUOTE"
+      ],
+      "archivedQuotes": 0,
+      "tapeGaps": []
+    },
+    {
+      "id": "structural-e3d2df904c86f0c3ed6b7105b6b1eb17e36aab4be534559e8b6adc1cd1b32b98",
+      "modelId": "arx-v6.7-implementation-1:deriv_public:V75:1795365120000:3814b6b2fef14203d5db07c2cdea94de3efab078519aa6da673ef55a0ae70f1f",
+      "asOf": "2026-11-24T05:52:00.000Z",
+      "issuedAt": "2026-11-24T05:52:07.791Z",
+      "recordedAt": "2026-11-24T05:52:07.792Z",
+      "outcome": "NEITHER",
+      "trainWindows": 173,
+      "poolBrier": 0.9858797619006855,
+      "incumbentBrier": 1.0415541200850134,
+      "frequencyBrier": 0.8826833677685951,
+      "priced": 0,
+      "unavailable": [
+        "TAPE_DISCONTINUITY"
+      ],
+      "archivedQuotes": 435,
+      "tapeGaps": [
+        {
+          "after": "2026-11-24T06:01:50.000Z",
+          "resumed": "2026-11-24T06:02:22.000Z",
+          "missingExpectedQuotes": 15
+        }
+      ]
+    }
+  ]
+}

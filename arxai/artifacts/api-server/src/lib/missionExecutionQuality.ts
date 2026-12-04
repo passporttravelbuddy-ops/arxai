@@ -145,7 +145,7 @@ function currenciesFor(symbol: string): string[] {
   return [];
 }
 
-function isScalpTimeframe(timeframe: string): boolean {
+export function isScalpTimeframe(timeframe: string): boolean {
   return SCALP_TIMEFRAMES.has(timeframe.trim().toUpperCase());
 }
 
@@ -370,7 +370,10 @@ export const evaluatePhase7PreChecks: Phase7Evaluator = async (args) => {
     estimatedSlippageCost: null,
     commission: null,
     swap: null,
-    holdsOvernight: false,
+    // A scalp closes intraday. Any other mission can be held over a rollover,
+    // so its swap is an unverified cost until a measured swap is supplied
+    // (roadmap C2). Saying "false" here hid that cost.
+    holdsOvernight: !isScalp,
   });
 
   // ── Exposure: this user's open positions + the proposed trade. ─────────────
@@ -541,6 +544,7 @@ export interface ScanProposalAnnotationInput {
   dataSource: string;
   riskAmount: number | null;
   expectedR: number | null;
+  spreadShareOfMove?: number | null;
   /** True for the Judge-selected proposal (gets the exposure verdict). */
   isSelected: boolean;
 }
@@ -574,7 +578,7 @@ export async function annotateScanProposals(args: {
       isScalp,
       direction: p.direction,
       quoteFreshness: quoteFreshnessFromDataSource(p.dataSource),
-      // Per-symbol microstructure is not honestly observable at scan time.
+      spreadShareOfMove: p.spreadShareOfMove,
       spreadPips: null,
       expectedMovePips: null,
       atrPips: null,
@@ -601,7 +605,7 @@ export async function annotateScanProposals(args: {
       estimatedSlippageCost: null,
       commission: null,
       swap: null,
-      holdsOvernight: false,
+      holdsOvernight: !isScalp,
     });
 
     let exposure: ExposureVerdict | null = null;

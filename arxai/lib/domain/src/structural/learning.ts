@@ -1,5 +1,5 @@
-import { STRUCTURAL_VERSION, type CalibrationRecord, type ForecastGrade, type StructuralBar, type StructuralForecast,
-  type Trajectory, type TrajectoryKind, type Triple } from "./contracts.js";
+import { STRUCTURAL_VERSION, type CalibrationRecord, type ForecastGrade, type PriceEstimate, type StructuralBar, type StructuralForecast,
+  scenarioOf, scenarioIndex, type ForecastRoute, type Trajectory, type TrajectoryKind, type Triple } from "./contracts.js";
 import { brier } from "./math.js";
 import { lowerMeanGain, type Episode, type StructuralModel } from "./model.js";
 
@@ -25,13 +25,14 @@ export const RANGE_ENGINE_POLICY = Object.freeze({ minTested: 40, checkpoints: [
  * bound; otherwise the simpler volatility range is kept. The same setups
  * decide whether the analogs' up/down share beats a coin flip.
  */
-export function chooseRangeEngine(model: StructuralModel, tests: readonly Episode[]): RangeEngineChoice {
+export function chooseRangeEngine(model: StructuralModel, tests: readonly Episode[],
+  volBandAt?: (e: Episode) => VolBand | null): RangeEngineChoice {
   const gains: number[] = [], directionGains: number[] = [];
   let hIn = 0, vIn = 0, checks = 0, dirBrier = 0;
   for (const e of tests) {
     if (e.future.length < 60) continue;
     const hist = analogTrajectories(model, e.history, e.features, 60, "HISTORY");
-    const vol = analogTrajectories(model, e.history, e.features, 60, "VOLATILITY");
+    const vol = analogTrajectories(model, e.history, e.features, 60, "VOLATILITY", volBandAt?.(e) ?? null);
     if (hist.length !== 3 || vol.length !== 3) continue;
     const start = e.history.at(-1)!.close;
     let gain = 0;
@@ -57,16 +58,21 @@ export function chooseRangeEngine(model: StructuralModel, tests: readonly Episod
 }
 
 /**
- * Projected paths from the most similar past setups. Similarity is distance in
- * the model's own structural features, standardized over the training set. Only
- * episodes whose whole future closed before the forecast are eligible, so no
- * path can contain anything that happened after it was issued.
+ * The VOLATILITY engine's range: the 25%-75% band of a random walk at the
+ * volatility of the forecast's own recent bars, +-0.6745 sigma sqrt(bars
+ * ahead) in logs, sigma the RMS of the close-to-close log returns in
+ * `history`. Symmetric, so it carries no direction. Exported so research can
+ * score exactly what the product draws (docs/STRUCTURAL_VOL_RANGE_RESULTS.md).
  */
-export function analogTrajectories(model: StructuralModel, history: readonly StructuralBar[], features: readonly number[], horizonBars = 60,
-  engine: RangeEngine = model.rangeEngine?.engine ?? "VOLATILITY"): Trajectory[] {
-  const last = history.at(-1);
-  if (!last) return [];
-  const asOf = last.closeTime, start = last.close, step = model.stepMs ?? 60_000;
+export type VolBand = { bull: number[]; bear: number[] };
+export function volatilityBand(history: readonly StructuralBar[], horizonBars: number): VolBand {
+  const returns = history.slice(1).map((b, j) => Math.log(b.close / history[j]!.close)).filter(Number.isFinite);
+  const sigma = returns.length ? Math.sqrt(returns.reduce((s, r) => s + r * r, 0) / returns.length) : 0;
+  const edge = (sign: 1 | -1) => Array.from({ length: horizonBars }, (_, j) => Math.exp(sign * .6745 * sigma * Math.sqrt(j + 1)) - 1);
+  return { bull: edge(1), bear: edge(-1) };
+}
+
+export function historicalNeighbors(model: StructuralModel, features: readonly number[], horizonBars: number, asOf: number): Episode[] {
   const eligible = model.training.filter(e => e.future.length >= horizonBars
     && e.future.at(-1)!.closeTime <= model.trainedThrough && e.future.at(-1)!.closeTime < asOf
     && e.features.length === features.length && e.features.every(Number.isFinite));
@@ -77,7 +83,75 @@ export function analogTrajectories(model: StructuralModel, history: readonly Str
   const distance = (x: readonly number[]) => Math.sqrt(x.reduce((s, v, k) => s + ((v - features[k]!) / scale[k]!) ** 2, 0));
   const nearest = eligible.map(e => ({ e, d: distance(e.features) })).sort((a, b) => a.d - b.d);
   const k = Math.min(nearest.length, Math.max(30, Math.round(nearest.length * .25)));
-  const used = nearest.slice(0, k).map(({ e }) => e);
+  return nearest.slice(0, k).map(({ e }) => e);
+}
+
+function relativeMedians(matches: readonly Episode[], bars: number): number[] {
+  return Array.from({ length: bars }, (_, j) => {
+    const ratios = matches.map(e => e.future[j]!.close / e.history.at(-1)!.close).sort((a, b) => a - b);
+    const mid = Math.floor(ratios.length / 2);
+    return ratios.length % 2 ? ratios[mid]! : (ratios[mid - 1]! + ratios[mid]!) / 2;
+  });
+}
+function projectedCloses(ratios: number[], anchor: StructuralBar, step: number): StructuralBar[] {
+  return ratios.map((r, i) => {
+    const close = anchor.close * r, open = anchor.close * (ratios[i - 1] ?? 1);
+    return { openTime: anchor.closeTime + i * step, closeTime: anchor.closeTime + (i + 1) * step,
+      open, close, high: Math.max(open, close), low: Math.min(open, close), isFinal: false };
+  });
+}
+
+/** Estimate closes conditional on a specified first-break outcome. */
+export function forecastRoutes(neighbors: readonly Episode[], anchor: StructuralBar, horizonBars: number, step: number): ForecastRoute[] {
+  return (["UP_FIRST", "DOWN_FIRST", "NEITHER"] as const).map(scenario => {
+    const matches = neighbors.filter(e => scenarioOf(e.event && e.event.time <= e.origin + horizonBars * step ? e.event : null) === scenario);
+    return { scenario, matches: matches.length, candles: matches.length >= 3 ? projectedCloses(relativeMedians(matches, horizonBars), anchor, step) : [] };
+  });
+}
+
+type PriceGate = Pick<PriceEstimate, "method" | "tested">;
+
+/** Test the unconditional close estimate against carrying the last close forward.
+ * Each gain is one full, disjoint window with equal weight, in relative price units. */
+export function choosePriceEstimate(model: StructuralModel, tests: readonly Episode[], bars: number, minimum: number): PriceGate {
+  let nextStart = -Infinity;
+  const gains: number[] = [];
+  for (const e of tests) {
+    if (e.origin < nextStart || e.future.length < bars) continue;
+    const neighbors = historicalNeighbors(model, e.features, bars, e.origin);
+    if (neighbors.length < 3) continue;
+    const ratios = relativeMedians(neighbors, bars);
+    const start = e.history.at(-1)!.close;
+    const gainsPerClose = ratios.map((ratio, j) => {
+      const actual = e.future[j]!.close / start;
+      return Math.abs(1 - actual) - Math.abs(ratio - actual);
+    });
+    gains.push(gainsPerClose.reduce((sum, gain) => sum + gain, 0) / bars);
+    nextStart = e.future[bars - 1]!.closeTime;
+  }
+  return { method: gains.length >= minimum && lowerMeanGain(gains) > 0 ? "ANALOG_MEDIAN" : "FLAT", tested: gains.length };
+}
+export function estimatePrice(gate: PriceGate | undefined, neighbors: readonly Episode[], anchor: StructuralBar, bars: number, step: number): PriceEstimate {
+  const useAnalogs = gate?.method === "ANALOG_MEDIAN" && neighbors.length >= 3;
+  const ratios = useAnalogs ? relativeMedians(neighbors, bars) : Array<number>(bars).fill(1);
+  return { method: useAnalogs ? "ANALOG_MEDIAN" : "FLAT", tested: gate?.tested ?? 0, candles: projectedCloses(ratios, anchor, step) };
+}
+
+/**
+ * Projected paths from the most similar past setups. Similarity is distance in
+ * the model's own structural features, standardized over the training set. Only
+ * episodes whose whole future closed before the forecast are eligible, so no
+ * path can contain anything that happened after it was issued.
+ */
+export function analogTrajectories(model: StructuralModel, history: readonly StructuralBar[], features: readonly number[], horizonBars = 60,
+  engine: RangeEngine = model.rangeEngine?.engine ?? "VOLATILITY",
+  /** The hour-of-week band (volRange.ts) when the model has one; otherwise the 120-bar band. */
+  seasonalBand: VolBand | null = null, neighbors?: readonly Episode[]): Trajectory[] {
+  const last = history.at(-1);
+  if (!last) return [];
+  const asOf = last.closeTime, start = last.close, step = model.stepMs ?? 60_000;
+  const used = neighbors ?? historicalNeighbors(model, features, horizonBars, asOf);
+  if (!used.length) return [];
   const n = used.length, sourceEnd = Math.max(...used.map(e => e.future.at(-1)!.closeTime));
   // Each analog as change from its own start, bar by bar.
   const rel = used.map(e => e.future.slice(0, horizonBars).map(b => b.close / e.history.at(-1)!.close - 1));
@@ -97,13 +171,14 @@ export function analogTrajectories(model: StructuralModel, history: readonly Str
   });
   // Bull and bear come from the engine chosen for this market when the model
   // was fitted (see chooseRangeEngine):
-  // VOLATILITY: the 25%-75% range of a random walk at the volatility of the
-  //   forecast's own recent bars (+-0.6745 sigma sqrt(bars ahead), in logs).
+  // VOLATILITY: the 25%-75% range of a random walk, +-0.6745 sqrt(variance
+  //   ahead) in logs. On M15/H1 the variance is the hour-of-week forecast
+  //   (volRange.ts); elsewhere it is the forecast's own recent 120 bars.
   // HISTORY: the analogs' own drift-free 25th/75th percentiles, bar by bar.
-  const returns = history.slice(1).map((b, j) => Math.log(b.close / history[j]!.close)).filter(Number.isFinite);
-  const sigma = returns.length ? Math.sqrt(returns.reduce((s, r) => s + r * r, 0) / returns.length) : 0;
-  const edge = (sign: 1 | -1) => Array.from({ length: horizonBars }, (_, j) => Math.exp(sign * .6745 * sigma * Math.sqrt(j + 1)) - 1);
-  const bullPath = engine === "HISTORY" ? band(.75) : edge(1), bearPath = engine === "HISTORY" ? band(.25) : edge(-1);
+  const vol = engine === "HISTORY" ? null
+    : seasonalBand && seasonalBand.bull.length >= horizonBars ? { bull: seasonalBand.bull.slice(0, horizonBars), bear: seasonalBand.bear.slice(0, horizonBars) }
+    : volatilityBand(history, horizonBars);
+  const bullPath = vol ? vol.bull : band(.75), bearPath = vol ? vol.bear : band(.25);
   // The middle stays the analogs' drift-free median, kept inside the range.
   const middlePath = band(.5).map((x, j) => Math.min(bullPath[j]!, Math.max(bearPath[j]!, x)));
   const ends = adj.map(r => r.at(-1)!), bullEnd = bullPath.at(-1)!, bearEnd = bearPath.at(-1)!;
@@ -134,6 +209,37 @@ export function skillOverBaseline(shownBrier: number, baselineBrier: number): nu
   return Math.max(-1, 1 - shownBrier / baselineBrier);
 }
 
+/** Select a favorite using the same tenth-of-a-percent precision displayed on the chart. */
+export function favoredScenario(weights: Triple) {
+  const scenarios = ["UP_FIRST", "DOWN_FIRST", "NEITHER"] as const;
+  const ranked = scenarios.map((scenario, i) => ({ scenario, weight: weights[i]! })).sort((a, b) => b.weight - a.weight);
+  return (ranked[0]!.weight * 100).toFixed(1) === (ranked[1]!.weight * 100).toFixed(1) ? null : ranked[0]!.scenario;
+}
+
+export function favoredScenarioIndex(weights: Triple): number | null {
+  const favorite = favoredScenario(weights);
+  return favorite === null ? null : scenarioIndex(favorite);
+}
+
+export function scoreClosePath(route: Pick<ForecastRoute, "candles">, actual: readonly Pick<StructuralBar, "openTime" | "closeTime" | "close">[]) {
+  const observations = new Map(actual.map(b => [b.openTime, b]));
+  const anchor = route.candles[0]?.open;
+  let matched = 0, error = 0, flatError = 0;
+  for (const p of route.candles) {
+    const bar = observations.get(p.openTime);
+    if (anchor === undefined || !bar || bar.closeTime !== p.closeTime || !Number.isFinite(bar.close)) continue;
+    matched++;
+    error += Math.abs(p.close - bar.close);
+    flatError += Math.abs(anchor - bar.close);
+  }
+  return matched ? { matched, mae: error / matched, flatMae: flatError / matched } : null;
+}
+
+export function scoreForecastRoute(route: ForecastRoute, actual: Parameters<typeof scoreClosePath>[1]) {
+  const score = scoreClosePath(route, actual);
+  return score ? { ...score, scenario: route.scenario } : null;
+}
+
 /** Judge a finished forecast against the bars of its whole window. */
 export function gradeForecast(f: StructuralForecast, windowBars: readonly StructuralBar[], shown: Triple, outcome: number, baseline: Triple): ForecastGrade {
   const start = f.history.at(-1)!.close, end = windowBars.at(-1)!.close;
@@ -142,7 +248,10 @@ export function gradeForecast(f: StructuralForecast, windowBars: readonly Struct
   const nearest = paths.length ? paths.reduce((a, b) => Math.abs(b.endChange - actualEndChange) < Math.abs(a.endChange - actualEndChange) ? b : a) : null;
   const bull = paths.find(p => p.kind === "BULL"), bear = paths.find(p => p.kind === "BEAR"), middle = paths.find(p => p.kind === "MIDDLE");
   const n = middle ? Math.min(middle.candles.length, windowBars.length) : 0;
-  return { gradeVersion: `${STRUCTURAL_VERSION}:grade-2`, letter: letter(skill), skill, skillVsUniform: 1 - shownBrier / UNIFORM_BRIER, probabilityOfOutcome: shown[outcome]!,
+  const route = f.routes?.find(r => r.scenario === favoredScenario(shown));
+  const routeScore = route && scoreForecastRoute(route, windowBars);
+  const price = f.priceEstimate && scoreClosePath(f.priceEstimate, windowBars);
+  return { ...(price && f.priceEstimate ? { priceScore: { ...price, method: f.priceEstimate.method } } : {}), ...(routeScore ? { routeScore } : {}), gradeVersion: `${STRUCTURAL_VERSION}:grade-2`, letter: letter(skill), skill, skillVsUniform: 1 - shownBrier / UNIFORM_BRIER, probabilityOfOutcome: shown[outcome]!,
     actualEndChange, nearestPath: nearest?.kind ?? null,
     insideRange: bull && bear ? actualEndChange >= bear.endChange && actualEndChange <= bull.endChange : null,
     middlePathError: n ? Array.from({ length: n }, (_, j) => Math.abs(middle!.candles[j]!.close - windowBars[j]!.close) / start).reduce((s, x) => s + x, 0) / n : null };
