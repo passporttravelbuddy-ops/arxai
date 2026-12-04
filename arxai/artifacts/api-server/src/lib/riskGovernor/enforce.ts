@@ -38,7 +38,7 @@ import {
   sharedTradeAttributionTable,
 } from "@workspace/db/schema";
 import { and, desc, eq, gte, inArray, isNull, notInArray, sql } from "drizzle-orm";
-import { getConnection, getUserActiveConnection, listUserConnections } from "../brokerHub/connections.js";
+import { getConnection, getUserActiveConnection } from "../brokerHub/connections.js";
 import { logRiskEvent } from "./riskEvents.js";
 import { loadEffectiveLimits } from "./limitSettings.js";
 import {
@@ -498,7 +498,7 @@ async function loadBrokerFacts(intent: TradeIntent, opts: EnforceOptions, now: D
   const userId = intent.userId;
   const conn = opts.connectionId != null
     ? await getConnection(opts.connectionId)
-    : (await listUserConnections(userId, { order: "heartbeat", limit: 1 }))[0] ?? null;
+    : await getUserActiveConnection(userId);
   const currency = (conn?.accountCurrency ?? "").trim().toUpperCase();
 
   let account: RiskAccount | null = null;

@@ -1,0 +1,604 @@
+{
+  "version": 2,
+  "title": "ARX Tier 1 Scorecard v2",
+  "commit": "bc3495892631a901f63b93795c170d555ff213dd",
+  "historical": "68.7% was reported for PRs #21\u2013#25 under an unavailable rubric. Not comparable to v2.",
+  "sections": {
+    "architecture": {
+      "complete": false,
+      "counts": {
+        "UNKNOWN": 20,
+        "PASS": 4,
+        "FAIL": 1
+      }
+    },
+    "verification": {
+      "complete": true,
+      "counts": {
+        "PASS": 3
+      }
+    },
+    "operations": {
+      "complete": false,
+      "counts": {
+        "UNKNOWN": 5,
+        "FAIL": 1
+      }
+    }
+  },
+  "criteria": [
+    {
+      "id": "risk-governor.authority",
+      "domain": "Risk Governor",
+      "section": "architecture",
+      "requirement": "One deterministic authority evaluates risk; no independent permissive risk gate can bypass it.",
+      "sources": [
+        "docs/TIER1_RISK_GOVERNOR_SOURCE.md",
+        "docs/ARCHITECTURE_MAP.md"
+      ],
+      "required": true,
+      "status": "UNKNOWN",
+      "evidence": "UNKNOWN: not re-attested at this commit. Source reading on 2026-12-02/03 covered parts of this domain (and is the source of the defects fixed by #187 and #190-#202), but not every changed file and test behind this requirement, so it is not the full source review the rubric asks for. Passing guards and tests are necessary but not sufficient.",
+      "checks": [
+        "full-ci",
+        "integration"
+      ]
+    },
+    {
+      "id": "risk-governor.source",
+      "domain": "Risk Governor",
+      "section": "architecture",
+      "requirement": "Effective limits, sizing, conservative position counts and automated paper facts have canonical sources.",
+      "sources": [
+        "docs/TIER1_RISK_GOVERNOR_SOURCE.md",
+        "docs/ARCHITECTURE_MAP.md"
+      ],
+      "required": true,
+      "status": "UNKNOWN",
+      "evidence": "UNKNOWN: not re-attested at this commit. Source reading on 2026-12-02/03 covered parts of this domain (and is the source of the defects fixed by #187 and #190-#202), but not every changed file and test behind this requirement, so it is not the full source review the rubric asks for. Passing guards and tests are necessary but not sufficient.",
+      "checks": [
+        "full-ci",
+        "integration"
+      ]
+    },
+    {
+      "id": "risk-governor.callers",
+      "domain": "Risk Governor",
+      "section": "architecture",
+      "requirement": "All supported order and management paths enforce the governor, including final broker dispatch.",
+      "sources": [
+        "docs/TIER1_RISK_GOVERNOR_SOURCE.md",
+        "docs/ARCHITECTURE_MAP.md"
+      ],
+      "required": true,
+      "status": "UNKNOWN",
+      "evidence": "UNKNOWN: not re-attested at this commit. Source reading on 2026-12-02/03 covered parts of this domain (and is the source of the defects fixed by #187 and #190-#202), but not every changed file and test behind this requirement, so it is not the full source review the rubric asks for. Passing guards and tests are necessary but not sufficient.",
+      "checks": [
+        "full-ci",
+        "integration"
+      ]
+    },
+    {
+      "id": "risk-governor.contract",
+      "domain": "Risk Governor",
+      "section": "architecture",
+      "requirement": "Action-specific decisions preserve reasons, audit evidence, effective versus saved limits, and distinct operational caps.",
+      "sources": [
+        "docs/TIER1_RISK_GOVERNOR_SOURCE.md",
+        "docs/ARCHITECTURE_MAP.md"
+      ],
+      "required": true,
+      "status": "UNKNOWN",
+      "evidence": "UNKNOWN: not re-attested at this commit. Source reading on 2026-12-02/03 covered parts of this domain (and is the source of the defects fixed by #187 and #190-#202), but not every changed file and test behind this requirement, so it is not the full source review the rubric asks for. Passing guards and tests are necessary but not sufficient.",
+      "checks": [
+        "full-ci",
+        "integration"
+      ]
+    },
+    {
+      "id": "risk-governor.proof",
+      "domain": "Risk Governor",
+      "section": "architecture",
+      "requirement": "Behavioral tests prove risk boundaries, halt enforcement, isolation and action-aware close permissions.",
+      "sources": [
+        "docs/TIER1_RISK_GOVERNOR_SOURCE.md",
+        "docs/ARCHITECTURE_MAP.md"
+      ],
+      "required": true,
+      "status": "UNKNOWN",
+      "evidence": "UNKNOWN: not re-attested at this commit. Source reading on 2026-12-02/03 covered parts of this domain (and is the source of the defects fixed by #187 and #190-#202), but not every changed file and test behind this requirement, so it is not the full source review the rubric asks for. Passing guards and tests are necessary but not sufficient.",
+      "checks": [
+        "full-ci",
+        "integration"
+      ]
+    },
+    {
+      "id": "trade-engine.authority",
+      "domain": "Trade Engine",
+      "section": "architecture",
+      "requirement": "One execution authority owns common intent routing and lifecycle, with internal venue adapters.",
+      "sources": [
+        "docs/TIER1_TRADE_ENGINE_MODES.md",
+        "docs/ARCHITECTURE_MAP.md"
+      ],
+      "required": true,
+      "status": "UNKNOWN",
+      "evidence": "UNKNOWN: not re-attested at this commit. Source reading on 2026-12-02/03 covered parts of this domain (and is the source of the defects fixed by #187 and #190-#202), but not every changed file and test behind this requirement, so it is not the full source review the rubric asks for. Passing guards and tests are necessary but not sufficient.",
+      "checks": [
+        "full-ci",
+        "integration"
+      ]
+    },
+    {
+      "id": "trade-engine.source",
+      "domain": "Trade Engine",
+      "section": "architecture",
+      "requirement": "Each command/book has one writer authority; automated paper records have one canonical book.",
+      "sources": [
+        "docs/TIER1_TRADE_ENGINE_MODES.md",
+        "docs/ARCHITECTURE_MAP.md"
+      ],
+      "required": true,
+      "status": "UNKNOWN",
+      "evidence": "UNKNOWN: not re-attested at this commit. Source reading on 2026-12-02/03 covered parts of this domain (and is the source of the defects fixed by #187 and #190-#202), but not every changed file and test behind this requirement, so it is not the full source review the rubric asks for. Passing guards and tests are necessary but not sufficient.",
+      "checks": [
+        "full-ci",
+        "integration"
+      ]
+    },
+    {
+      "id": "trade-engine.callers",
+      "domain": "Trade Engine",
+      "section": "architecture",
+      "requirement": "All supported producers and position operations enter the engine; no route writes execution mailboxes directly.",
+      "sources": [
+        "docs/TIER1_TRADE_ENGINE_MODES.md",
+        "docs/ARCHITECTURE_MAP.md"
+      ],
+      "required": true,
+      "status": "UNKNOWN",
+      "evidence": "UNKNOWN: not re-attested at this commit. Source reading on 2026-12-02/03 covered parts of this domain (and is the source of the defects fixed by #187 and #190-#202), but not every changed file and test behind this requirement, so it is not the full source review the rubric asks for. Passing guards and tests are necessary but not sufficient.",
+      "checks": [
+        "full-ci",
+        "integration"
+      ]
+    },
+    {
+      "id": "trade-engine.contract",
+      "domain": "Trade Engine",
+      "section": "architecture",
+      "requirement": "Modes, confirmation, retries, rejection, acknowledgement and execution are explicit; no silent LIVE-to-PAPER fallback.",
+      "sources": [
+        "docs/TIER1_TRADE_ENGINE_MODES.md",
+        "docs/ARCHITECTURE_MAP.md"
+      ],
+      "required": true,
+      "status": "UNKNOWN",
+      "evidence": "UNKNOWN: not re-attested at this commit. Source reading on 2026-12-02/03 covered parts of this domain (and is the source of the defects fixed by #187 and #190-#202), but not every changed file and test behind this requirement, so it is not the full source review the rubric asks for. Passing guards and tests are necessary but not sufficient.",
+      "checks": [
+        "full-ci",
+        "integration"
+      ]
+    },
+    {
+      "id": "trade-engine.proof",
+      "domain": "Trade Engine",
+      "section": "architecture",
+      "requirement": "Behavioral tests prove concurrent retry safety, ownership, broker refusal and real-quote paper fills and closes.",
+      "sources": [
+        "docs/TIER1_TRADE_ENGINE_MODES.md",
+        "docs/ARCHITECTURE_MAP.md"
+      ],
+      "required": true,
+      "status": "UNKNOWN",
+      "evidence": "UNKNOWN: not re-attested at this commit. Source reading on 2026-12-02/03 covered parts of this domain (and is the source of the defects fixed by #187 and #190-#202), but not every changed file and test behind this requirement, so it is not the full source review the rubric asks for. Passing guards and tests are necessary but not sufficient.",
+      "checks": [
+        "full-ci",
+        "integration"
+      ]
+    },
+    {
+      "id": "position-guardian.authority",
+      "domain": "Position Guardian",
+      "section": "architecture",
+      "requirement": "One management authority owns the six management rule families; pure rules cannot execute independently.",
+      "sources": [
+        "docs/TIER1_POSITION_GUARDIAN_RULES.md",
+        "docs/ARCHITECTURE_MAP.md"
+      ],
+      "required": true,
+      "status": "UNKNOWN",
+      "evidence": "UNKNOWN: not re-attested at this commit. Source reading on 2026-12-02/03 covered parts of this domain (and is the source of the defects fixed by #187 and #190-#202), but not every changed file and test behind this requirement, so it is not the full source review the rubric asks for. Passing guards and tests are necessary but not sufficient.",
+      "checks": [
+        "full-ci",
+        "integration"
+      ]
+    },
+    {
+      "id": "position-guardian.source",
+      "domain": "Position Guardian",
+      "section": "architecture",
+      "requirement": "The position ledger owns access to both physical tables under approved Option A.",
+      "sources": [
+        "docs/TIER1_POSITION_GUARDIAN_RULES.md",
+        "docs/ARCHITECTURE_MAP.md"
+      ],
+      "required": true,
+      "status": "UNKNOWN",
+      "evidence": "UNKNOWN: not re-attested at this commit. Source reading on 2026-12-02/03 covered parts of this domain (and is the source of the defects fixed by #187 and #190-#202), but not every changed file and test behind this requirement, so it is not the full source review the rubric asks for. Passing guards and tests are necessary but not sufficient.",
+      "checks": [
+        "full-ci",
+        "integration"
+      ]
+    },
+    {
+      "id": "position-guardian.callers",
+      "domain": "Position Guardian",
+      "section": "architecture",
+      "requirement": "Position managers use Guardian rules and submit actions through the engine; runtime position persistence uses the ledger.",
+      "sources": [
+        "docs/TIER1_POSITION_GUARDIAN_RULES.md",
+        "docs/ARCHITECTURE_MAP.md"
+      ],
+      "required": true,
+      "status": "UNKNOWN",
+      "evidence": "UNKNOWN: not re-attested at this commit. Source reading on 2026-12-02/03 covered parts of this domain (and is the source of the defects fixed by #187 and #190-#202), but not every changed file and test behind this requirement, so it is not the full source review the rubric asks for. Passing guards and tests are necessary but not sufficient.",
+      "checks": [
+        "full-ci",
+        "integration"
+      ]
+    },
+    {
+      "id": "position-guardian.contract",
+      "domain": "Position Guardian",
+      "section": "architecture",
+      "requirement": "Named views distinguish exposure, unclosed, confirmed-open and alert eligibility with user/account/venue/ticket identity.",
+      "sources": [
+        "docs/TIER1_POSITION_GUARDIAN_RULES.md",
+        "docs/ARCHITECTURE_MAP.md"
+      ],
+      "required": true,
+      "status": "UNKNOWN",
+      "evidence": "UNKNOWN: not re-attested at this commit. Source reading on 2026-12-02/03 covered parts of this domain (and is the source of the defects fixed by #187 and #190-#202), but not every changed file and test behind this requirement, so it is not the full source review the rubric asks for. Passing guards and tests are necessary but not sufficient.",
+      "checks": [
+        "full-ci",
+        "integration"
+      ]
+    },
+    {
+      "id": "position-guardian.proof",
+      "domain": "Position Guardian",
+      "section": "architecture",
+      "requirement": "Behavioral tests prove management decisions, ledger isolation, position views and reconciliation without false execution.",
+      "sources": [
+        "docs/TIER1_POSITION_GUARDIAN_RULES.md",
+        "docs/ARCHITECTURE_MAP.md"
+      ],
+      "required": true,
+      "status": "UNKNOWN",
+      "evidence": "UNKNOWN: not re-attested at this commit. Source reading on 2026-12-02/03 covered parts of this domain (and is the source of the defects fixed by #187 and #190-#202), but not every changed file and test behind this requirement, so it is not the full source review the rubric asks for. Passing guards and tests are necessary but not sufficient.",
+      "checks": [
+        "full-ci",
+        "integration"
+      ]
+    },
+    {
+      "id": "broker-hub.authority",
+      "domain": "Broker Hub",
+      "section": "architecture",
+      "requirement": "Broker Hub supplies broker facts through read adapters and never authorizes or dispatches trades.",
+      "sources": [
+        "docs/TIER1_BROKER_HUB_SOURCE.md",
+        "docs/ARCHITECTURE_MAP.md"
+      ],
+      "required": true,
+      "status": "UNKNOWN",
+      "evidence": "UNKNOWN: not re-attested at this commit. Source reading on 2026-12-02/03 covered parts of this domain (and is the source of the defects fixed by #187 and #190-#202), but not every changed file and test behind this requirement, so it is not the full source review the rubric asks for. Passing guards and tests are necessary but not sufficient.",
+      "checks": [
+        "full-ci",
+        "integration"
+      ]
+    },
+    {
+      "id": "broker-hub.source",
+      "domain": "Broker Hub",
+      "section": "architecture",
+      "requirement": "Connection, account snapshot and broker state readers provide scoped provenance; comparable heartbeat labels share one policy.",
+      "sources": [
+        "docs/TIER1_BROKER_HUB_SOURCE.md",
+        "docs/ARCHITECTURE_MAP.md"
+      ],
+      "required": true,
+      "status": "UNKNOWN",
+      "evidence": "UNKNOWN: not re-attested at this commit. Source reading on 2026-12-02/03 covered parts of this domain (and is the source of the defects fixed by #187 and #190-#202), but not every changed file and test behind this requirement, so it is not the full source review the rubric asks for. Passing guards and tests are necessary but not sufficient.",
+      "checks": [
+        "full-ci",
+        "integration"
+      ]
+    },
+    {
+      "id": "broker-hub.callers",
+      "domain": "Broker Hub",
+      "section": "architecture",
+      "requirement": "Runtime consumers use canonical readers and freshness definitions; necessary ingestion writes stay with their owner.",
+      "sources": [
+        "docs/TIER1_BROKER_HUB_SOURCE.md",
+        "docs/ARCHITECTURE_MAP.md"
+      ],
+      "required": true,
+      "status": "UNKNOWN",
+      "evidence": "UNKNOWN: not re-attested at this commit. Source reading on 2026-12-02/03 covered parts of this domain (and is the source of the defects fixed by #187 and #190-#202), but not every changed file and test behind this requirement, so it is not the full source review the rubric asks for. Passing guards and tests are necessary but not sufficient.",
+      "checks": [
+        "full-ci",
+        "integration"
+      ]
+    },
+    {
+      "id": "broker-hub.contract",
+      "domain": "Broker Hub",
+      "section": "architecture",
+      "requirement": "Capabilities and missing/stale facts remain truthful; stream health and account/position/quote freshness are distinct.",
+      "sources": [
+        "docs/TIER1_BROKER_HUB_SOURCE.md",
+        "docs/ARCHITECTURE_MAP.md"
+      ],
+      "required": true,
+      "status": "UNKNOWN",
+      "evidence": "UNKNOWN: not re-attested at this commit. Source reading on 2026-12-02/03 covered parts of this domain (and is the source of the defects fixed by #187 and #190-#202), but not every changed file and test behind this requirement, so it is not the full source review the rubric asks for. Passing guards and tests are necessary but not sufficient.",
+      "checks": [
+        "full-ci",
+        "integration"
+      ]
+    },
+    {
+      "id": "broker-hub.proof",
+      "domain": "Broker Hub",
+      "section": "architecture",
+      "requirement": "Behavioral tests prove adapter contracts, identity isolation, snapshot provenance and freshness boundaries.",
+      "sources": [
+        "docs/TIER1_BROKER_HUB_SOURCE.md",
+        "docs/ARCHITECTURE_MAP.md"
+      ],
+      "required": true,
+      "status": "UNKNOWN",
+      "evidence": "UNKNOWN: not re-attested at this commit. Source reading on 2026-12-02/03 covered parts of this domain (and is the source of the defects fixed by #187 and #190-#202), but not every changed file and test behind this requirement, so it is not the full source review the rubric asks for. Passing guards and tests are necessary but not sufficient.",
+      "checks": [
+        "full-ci",
+        "integration"
+      ]
+    },
+    {
+      "id": "platform-safety.authority",
+      "domain": "Platform Safety",
+      "section": "architecture",
+      "requirement": "One safety authority interprets stop switches, venue controls and their scope.",
+      "sources": [
+        "docs/TIER1_PLATFORM_SAFETY_SOURCE.md",
+        "docs/ARCHITECTURE_MAP.md"
+      ],
+      "required": true,
+      "status": "PASS",
+      "evidence": "All six lib/safety files, the single-safety-switch guard and its tests were read in full on 2026-12-03 (at 43bcd5d05). The only lib/safety change since is the `ifMissing` option of venueTradingVerdict (#203), reviewed as a diff: it stops a user-facing GET from seeding the settings row and fails closed. One authority interprets the stops, venues and scope.",
+      "checks": [
+        "full-ci",
+        "integration"
+      ]
+    },
+    {
+      "id": "platform-safety.source",
+      "domain": "Platform Safety",
+      "section": "architecture",
+      "requirement": "Switch readers and audited engage/release operations have canonical owners; duplicate rows cannot weaken stops.",
+      "sources": [
+        "docs/TIER1_PLATFORM_SAFETY_SOURCE.md",
+        "docs/ARCHITECTURE_MAP.md"
+      ],
+      "required": true,
+      "status": "PASS",
+      "evidence": "Read in full on 2026-12-03: lib/safety, safetyCore, liveArming, and the activate/arm/disarm/kill/rollback/reset handlers. Each switch has one canonical reader and an audited owner for engage and release; duplicate rows read as the most restrictive. Limits: two audit rows are written after the change, not in the same transaction (see limitations).",
+      "checks": [
+        "full-ci",
+        "integration"
+      ]
+    },
+    {
+      "id": "platform-safety.callers",
+      "domain": "Platform Safety",
+      "section": "architecture",
+      "requirement": "Readiness and execution consume the same operator-control policy; new-risk controls are enforced at dispatch.",
+      "sources": [
+        "docs/TIER1_PLATFORM_SAFETY_SOURCE.md",
+        "docs/ARCHITECTURE_MAP.md"
+      ],
+      "required": true,
+      "status": "FAIL",
+      "evidence": "At this commit readiness does not consume the policy execution enforces. (1) userReadiness/engine `ready_for_live` ignores the operator arm (the env AND arm dispatch gate). (2) The operator command center shows the server env flag as the master switch. (3) /me/account-mode says 'Live trading is active' while a stop, closed venue or broker control refuses new live orders. Dispatch itself refuses those orders. Fixed by #205, merged after this commit (candidate e56326bde); not part of this measurement. #203 and #204 fixed the same class elsewhere.",
+      "checks": [
+        "full-ci",
+        "integration"
+      ]
+    },
+    {
+      "id": "platform-safety.contract",
+      "domain": "Platform Safety",
+      "section": "architecture",
+      "requirement": "Activation never releases stops, resume never implicitly arms live, and recovery does not bypass action-specific policy.",
+      "sources": [
+        "docs/TIER1_PLATFORM_SAFETY_SOURCE.md",
+        "docs/ARCHITECTURE_MAP.md"
+      ],
+      "required": true,
+      "status": "PASS",
+      "evidence": "Arming never releases the trader's own stop since #202 (trader arm, cockpit, approve-live and bulk repair refuse KILL_SWITCH_ENGAGED). Activation and resume handlers read in full: none releases a stop or sets the live arm. The stop's release leaves an earlier arm in force, so it is not an implicit arm; see limitations.",
+      "checks": [
+        "full-ci",
+        "integration"
+      ]
+    },
+    {
+      "id": "platform-safety.proof",
+      "domain": "Platform Safety",
+      "section": "architecture",
+      "requirement": "Behavioral tests prove both stops, duplicate rows, release/activation, scope and execution/maintenance enforcement.",
+      "sources": [
+        "docs/TIER1_PLATFORM_SAFETY_SOURCE.md",
+        "docs/ARCHITECTURE_MAP.md"
+      ],
+      "required": true,
+      "status": "PASS",
+      "evidence": "Tests cover both stops, duplicate rows, engage and release, activation, scope, and execution-disabled / maintenance enforcement (platform-switches, readiness-stop-switches, arming-keeps-trader-stop, readinessOperatorControls among them); they ran in this commit's CI. The approve-live route is not driven by the #202 test.",
+      "checks": [
+        "full-ci",
+        "integration"
+      ]
+    },
+    {
+      "id": "verification.types",
+      "domain": "Verification",
+      "section": "verification",
+      "requirement": "Library, API, dashboard and scripts typechecks pass.",
+      "sources": [
+        "docs/TIER1_OWNER_RUNBOOK.md"
+      ],
+      "required": true,
+      "status": "PASS",
+      "evidence": "The root ci chain runs `pnpm run typecheck` (typecheck:libs, then every artifact and scripts package) at this exact commit, and the job succeeded.",
+      "checks": [
+        "full-ci"
+      ]
+    },
+    {
+      "id": "verification.guards",
+      "domain": "Verification",
+      "section": "verification",
+      "requirement": "All architecture guards pass without weakening or widening boundaries.",
+      "sources": [
+        "docs/TIER1_OWNER_RUNBOOK.md"
+      ],
+      "required": true,
+      "status": "PASS",
+      "evidence": "90/90 guards passed in ci:guards at this commit. guard-fixtures: 40/40 guard self-tests passed. CI script targets: 412 reachable. Guards changed before #168 were not re-reviewed.",
+      "checks": [
+        "full-ci"
+      ]
+    },
+    {
+      "id": "verification.regressions",
+      "domain": "Verification",
+      "section": "verification",
+      "requirement": "Relevant behavioral suites pass; every remaining integration failure is individually investigated with reproducible baseline evidence.",
+      "sources": [
+        "docs/TIER1_OWNER_RUNBOOK.md"
+      ],
+      "required": true,
+      "status": "PASS",
+      "evidence": "The full ci chain and the integration lane both passed at this commit (run 47195546083) with no failures to investigate. The 2026-10-26 local production-routing smoke was not repeated.",
+      "checks": [
+        "full-ci",
+        "integration"
+      ]
+    },
+    {
+      "id": "operations.migrations",
+      "domain": "Operations",
+      "section": "operations",
+      "requirement": "Owner evidence confirms all required migrations applied before deployment.",
+      "sources": [
+        "docs/TIER1_OWNER_RUNBOOK.md"
+      ],
+      "required": true,
+      "status": "UNKNOWN",
+      "evidence": "Owner: production migrations are not applied by agents (AGENTS.md). See TIER1_OWNER_RUNBOOK \u00a71.",
+      "checks": []
+    },
+    {
+      "id": "operations.controls",
+      "domain": "Operations",
+      "section": "operations",
+      "requirement": "Owner inspection verifies broker controls and duplicate global settings.",
+      "sources": [
+        "docs/TIER1_OWNER_RUNBOOK.md"
+      ],
+      "required": true,
+      "status": "UNKNOWN",
+      "evidence": "Owner: production controls are read on the deployed environment; nothing deployed from this candidate.",
+      "checks": []
+    },
+    {
+      "id": "operations.provider",
+      "domain": "Operations",
+      "section": "operations",
+      "requirement": "A real market-data provider is configured and its provenance/freshness verified.",
+      "sources": [
+        "docs/TIER1_OWNER_RUNBOOK.md"
+      ],
+      "required": true,
+      "status": "UNKNOWN",
+      "evidence": "Owner: provider subscriptions and keys are the owner's.",
+      "checks": []
+    },
+    {
+      "id": "operations.legacy-owner",
+      "domain": "Operations",
+      "section": "operations",
+      "requirement": "Legacy owner is explicit where ownerless rows must be claimed; no inferred ownership.",
+      "sources": [
+        "docs/TIER1_OWNER_RUNBOOK.md"
+      ],
+      "required": true,
+      "status": "UNKNOWN",
+      "evidence": "Owner: TIER1_OWNER_RUNBOOK \u00a73.",
+      "checks": []
+    },
+    {
+      "id": "operations.demo-validation",
+      "domain": "Operations",
+      "section": "operations",
+      "requirement": "All seven broker validation scenarios pass on a real demo bridge.",
+      "sources": [
+        "docs/TIER1_OWNER_RUNBOOK.md"
+      ],
+      "required": true,
+      "status": "UNKNOWN",
+      "evidence": "Owner: the 7 demo-bridge scenarios (\u00a75) and the broker-side SL close (\u00a75.1) need the owner's demo bridge.",
+      "checks": []
+    },
+    {
+      "id": "operations.deployment",
+      "domain": "Operations",
+      "section": "operations",
+      "requirement": "Owner-controlled deployment and required alerting changes are verified.",
+      "sources": [
+        "docs/TIER1_OWNER_RUNBOOK.md"
+      ],
+      "required": true,
+      "status": "FAIL",
+      "evidence": "Not deployed: the candidate is not on main (release PR #165 awaits owner approval) and Replit runs 2026-08-31 code.",
+      "checks": []
+    },
+    {
+      "id": "deferred.position-table-merge",
+      "domain": "Position Guardian",
+      "section": "deferred",
+      "requirement": "Physical table consolidation, P0/D5/D6 and full-week cutover observation are future Option B prerequisites.",
+      "sources": [
+        "docs/TIER1_POSITION_TABLE_MERGE_PLAN.md"
+      ],
+      "required": false,
+      "deferral": "Owner decision 12 / D1\u2013D10 selects Option A for this phase. Logical ledger authority remains required.",
+      "status": "DEFERRED",
+      "evidence": "Owner decision 12 / D1\u2013D10 selects Option A for this phase. Logical ledger authority remains required.",
+      "checks": []
+    }
+  ],
+  "checks": {
+    "integration": "PASS",
+    "full-ci": "PASS"
+  },
+  "evidence_commit_matches": true,
+  "verdict": "TIER 1 NOT COMPLETE",
+  "measurement": {
+    "at_utc": "2026-12-03T21:23:33.168162+00:00",
+    "read_only": true
+  }
+}

@@ -280,3 +280,15 @@ test("stale discovery and market snapshots remain explicitly unavailable", async
   if (staleCandles.available) assert.fail("stale candles must not return data");
   assert.equal(staleCandles.reason, "MARKET_DATA_STALE");
 });
+
+test("the account environment follows the reported account type, the same as the connection card", async () => {
+  const env = async (mode: string, accountType: string) =>
+    (await new Mt5ReadOnlyAdapter(fixtureReader({ connection: connection({ mode, accountType }) }), 7, 44, () => NOW).readAccount())?.environment;
+  assert.equal(await env("LIVE", "demo"), "DEMO");
+  assert.equal(await env("DEMO", "real"), "LIVE");
+  assert.equal(await env("LIVE", "unknown"), "LIVE");
+  assert.equal(await env("DEMO", "unknown"), "DEMO");
+  assert.equal(await env("LIVE_LOCKED", "unknown"), "UNKNOWN");
+  assert.equal(await env("LIVE_LOCKED", "contest"), "DEMO");
+  assert.equal(await env("MOCK", "live"), "UNKNOWN", "a mock connection is never a live account");
+});

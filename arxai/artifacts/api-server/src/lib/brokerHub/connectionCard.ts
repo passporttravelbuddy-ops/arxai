@@ -12,6 +12,7 @@
 // PURE: no DB, no clock beyond an injected `now`. The route supplies rows.
 
 import { MT5_POSITIONS_SNAPSHOT_FRESH_SECONDS, classifyHeartbeatAt, heartbeatAgeSecondsFrom } from "./freshness.js";
+import { mt5ConnectionEnvironment } from "./environment.js";
 
 /** Spec §3.1 connection states, plus the states this system actually has. */
 export type ConnectionCardState =
@@ -43,7 +44,7 @@ export interface ConnectionCardInput {
   /** user_master_live_access, when present. */
   approvedForMasterLive: boolean | null;
   masterLiveStatus: string | null;
-  /** Newest reconciliation_runs row for this user/bridge, if any. */
+  /** Newest completed run for this USER: the reconciler records none per connection. */
   lastReconciledAt: Date | null;
   now: Date;
 }
@@ -95,6 +96,7 @@ export interface ConnectionCard {
   marketDataHealth: "HEALTHY" | "STALE" | "UNKNOWN";
   tradingHealth: "READY" | "READ_ONLY" | "BLOCKED" | "UNKNOWN";
   lastHeartbeatAt: string | null;
+  /** When this user's newest reconciliation run completed; not per connection, and not a claim that positions matched. */
   lastReconciledAt: string | null;
   heartbeatAgeSeconds: number | null;
   clockDriftSeconds: number | null;
@@ -150,21 +152,14 @@ export function buildConnectionCard(i: ConnectionCardInput): ConnectionCard {
     tradingHealth = "READY";
   }
 
-  // The account type the EA reports decides: a real-money account is never
-  // labelled DEMO because a stored mode says so.
-  const environment: ConnectionCard["environment"] =
-    i.mode === "MOCK" ? "MOCK"
-      : i.accountType === "live" || i.accountType === "real" ? "LIVE"
-        : i.accountType === "demo" || i.accountType === "contest" ? "DEMO"
-          : i.mode === "LIVE" ? "LIVE"
-            : i.mode === "DEMO" ? "DEMO"
-              : "UNKNOWN";
+  // The account type the EA reports decides (one rule for the whole Hub).
+  const environment: ConnectionCard["environment"] = mt5ConnectionEnvironment(i.mode, i.accountType);
   if (environment === "UNKNOWN") {
     unavailable.push("environment: neither mode nor accountType has been reported");
   }
 
   if (i.lastReconciledAt == null) {
-    unavailable.push("lastReconciledAt: no reconciliation run has completed for this connection");
+    unavailable.push("lastReconciledAt: no reconciliation run has completed for your account (runs are recorded per account owner, not per connection)");
   }
   if (i.brokerName == null) unavailable.push("legalEntity: broker has not been reported");
 

@@ -95,11 +95,14 @@ export async function getUserConnection(userId: number, connectionId: number, re
 }
 
 /**
- * The user's first-registered connection. Code that assumes one broker
- * account per trader reads this, so every such reader agrees on which row.
+ * The user's first-registered connection whose bridge token is not revoked
+ * (removing a connection revokes it). Code that assumes one broker account per
+ * trader reads this, so every such reader agrees on which row, and a bridge
+ * the trader removed never answers for the one that replaced it. The live
+ * draft path selects on the same terms (oldest, active token).
  */
 export async function getUserPrimaryConnection(userId: number, reader: Reader = db): Promise<BrokerConnection | null> {
-  const rows = await listUserConnections(userId, { order: "oldest", limit: 1 }, reader);
+  const rows = await listUserConnections(userId, { activeTokenOnly: true, order: "oldest", limit: 1 }, reader);
   return rows[0] ?? null;
 }
 

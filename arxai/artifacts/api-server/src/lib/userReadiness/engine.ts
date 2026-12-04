@@ -11,7 +11,7 @@
 //   reports state.
 
 import { heartbeatAgeMsFrom, isHeartbeatAgeMsOnline } from "../brokerHub/freshness.js";
-import { listUserConnections } from "../brokerHub/connections.js";
+import { getUserActiveConnection } from "../brokerHub/connections.js";
 import { db } from "@workspace/db";
 import {
   usersTable,
@@ -77,7 +77,9 @@ export async function evaluateUserReadiness(userId: number): Promise<ReadinessRe
     .where(eq(userReadinessStateTable.userId, userId)).limit(1);
   const [onb] = await db.select().from(userOnboardingProgressTable)
     .where(eq(userOnboardingProgressTable.userId, userId)).limit(1);
-  const [conn] = await listUserConnections(userId, { order: "newest", limit: 1 });
+  // The bridge live arming judges (freshest heartbeat, not revoked), so a spare
+  // or removed connection never decides readiness.
+  const conn = await getUserActiveConnection(userId);
   const [vta] = await db.select().from(virtualTradingAccountsTable)
     .where(eq(virtualTradingAccountsTable.userId, userId))
     .orderBy(desc(virtualTradingAccountsTable.id)).limit(1);
@@ -259,7 +261,7 @@ export async function evaluateUserReadiness(userId: number): Promise<ReadinessRe
   );
 
   // 10. user_owned_mt5_ready
-  const accountTypeRaw = (conn as { accountType?: string | null } | undefined)?.accountType ?? null;
+  const accountTypeRaw = conn?.accountType ?? null;
   const userOwnedReady = isUserOwned && bridgeConnected && hbFresh
     && (accountTypeRaw === "demo" || accountTypeRaw === "live" || accountTypeRaw === "real");
   pushStatus(

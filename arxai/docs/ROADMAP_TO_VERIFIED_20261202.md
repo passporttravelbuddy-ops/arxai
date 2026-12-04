@@ -29,11 +29,11 @@ merged head (fe9a89786). Nothing here is on `main` or deployed (C1).
 | B3 | Owner | — | The harness is ready. The owner types the app id and token. |
 | B4 | Reclassified; verifier ready | #181 | Partly **not built**. `arx_live_positions` has no realised P&L column, and the absence reconcile stamps only the close. Its write path is off unless `BROKER_ABSENCE_AUTO_RECONCILE_ENABLED=true`. The broker's figure is in bridge-v2 `DEAL_HISTORY`. Added a read-only `verify:broker-sl-close` and runbook §5.1. |
 | B5 | Owner | — | Follows C1. |
-| C1 | Owner | #165 | Refreshed to the merged candidate (fe9a89786). Approval, migrations, deploy and the EA compile are the owner's. |
+| C1 | Owner | #165 | Refreshed to the merged candidate (bc3495892). Approval, migrations, deploy and the EA compile are the owner's. |
 | C2 | Ready for owner | #182 | The named swap script did not exist, so it was written: read-only, SymbolInfo only. Swap converts to account money per lot per night, or says why it cannot. Mission net profit had `holdsOvernight: false` hard-coded, which hid the swap of swing trades. Runbook §5.2. |
 | C3 | Owner first | — | Comes from demo fills. The B4 verifier reports exit vs stop for a broker-side SL close. |
 | C4 | Verified | #176 | Stored candles are never deleted by the server. They accumulate only for markets someone requests: there is no background collector. Adding one is a product decision. `report:candle-depth` reports depth per market. |
-| C5 | Measured, not complete | `scripts/arx-scorecard/results/2026-12-03-fe9a8978` | Verification 3/3 PASS. Architecture: 2 FAIL (risk-governor.callers, broker-hub.contract) and 23 UNKNOWN of 25. Operations: 5 UNKNOWN, 1 FAIL (not deployed). |
+| C5 | Measured, not complete | `scripts/arx-scorecard/results/2026-12-03-bc349589` | At `bc3495892` (#190-#204 merged): verification 3/3 PASS. Architecture: 4 PASS (platform-safety authority, source, contract, proof), 1 FAIL (platform-safety.callers; fixed by #205, merged after this commit) and 20 UNKNOWN of 25. Operations: 5 UNKNOWN, 1 FAIL (not deployed). |
 | C6 | Time | — | Forward SPX VolExp test, T0 2026-12-01. |
 
 Also fixed: a 1 ms clock race that failed a dashboard test at random (#175).
@@ -42,8 +42,8 @@ in no CI step, though some were cited as proof; #184 runs all 39 on every build.
 28 more test files (217 tests) were named by no script, runner or glob; #188 runs them.
 
 A partial architecture review (2026-12-02/03) found the defects below. #187 (pending orders
-dropped from exposure) is merged, within the limits named in its PR. The rest are open, not
-merged, and present in the measured commit:
+dropped from exposure) is merged, within the limits named in its PR. The rest were
+present in `fe9a89786` and are merged since (#190-#193; F10 is #195):
 
 | # | Defect | PR |
 |---|---|---|
@@ -56,8 +56,9 @@ merged, and present in the measured commit:
 | F8 | The Bridge v2 command channel skipped pickup checks the other transports make | #192 |
 | F9 | One live account's sweep hid another live account's open positions | #193 |
 
-Not yet read: most of self-trade, the EA versions beyond the parts above, Position Guardian in
-depth, and every changed guard. Until they are read the 23 gates stay UNKNOWN.
+Read since: the EA sources, the ATI files, the platform-safety files and most of Position Guardian.
+Not yet read: much of self-trade, the rest of Position Guardian's tests and every changed guard.
+Until a full source review covers them, 20 gates stay UNKNOWN.
 #178 merges #170–#177 together because they all add a step to the one-line
 root `ci` script.
 
