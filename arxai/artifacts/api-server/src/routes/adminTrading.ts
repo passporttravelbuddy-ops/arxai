@@ -161,7 +161,8 @@ router.post("/admin/trading/reset-kill", async (req, res) => {
 
   // The one release operation (owner decision 1): the platform emergency stop
   // only, on EVERY settings row, audited (RESET_KILL_SWITCH) in the same
-  // transaction. The safety-core kill switch and the live arm are untouched.
+  // transaction. It also clears the operator live-execution arm (owner
+  // decision 2026-12-04); the safety-core kill switch is untouched.
   const released = await releasePlatformStop({
     stop: "platform_emergency_stop",
     reason,

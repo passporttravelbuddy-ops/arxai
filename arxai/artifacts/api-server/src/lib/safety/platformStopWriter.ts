@@ -27,9 +27,12 @@
 //                            resetKillSwitch() (acknowledgement required; it
 //                            drops to OBSERVE_ONLY / RECOVERY_MODE), then audited.
 //
-// A release never touches the other stop and never arms anything: the operator
-// live-execution arm, platform mode, venue enables and the safety-core mode are
-// not raised (the safety core's own reset lowers its mode, never raises it).
+// A release never touches the other stop and never arms or opens anything:
+// platform mode, venue enables and the safety-core mode are not raised (the
+// safety core's own reset lowers its mode, never raises it). Releasing the
+// emergency stop also CLEARS the operator live-execution arm on every row
+// (owner decision 2026-12-04), so live trading after an incident needs a fresh,
+// deliberate arm instead of resuming on the arm set before the stop.
 
 import { db, globalTradingSettingsTable, adminActionAuditLogTable } from "@workspace/db";
 import { logger } from "../logger.js";
@@ -37,10 +40,12 @@ import { operatorRoleFromSession } from "../security/adminRoleGate.js";
 import { resetKillSwitch } from "../safetyCore.js";
 import {
   platformStop,
+  readPlatformSwitches,
   stopSourceEngaged,
   type GlobalTradingSettingsRow,
   type PlatformStop,
   type PlatformStopSource,
+  type PlatformSwitches,
 } from "./platformSwitches.js";
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -152,6 +157,7 @@ export type ReleasePlatformStopResult =
 /** The before-state read; tests inject it. */
 export interface ReleasePlatformStopDeps {
   readStop?: () => Promise<PlatformStop>;
+  readSwitches?: () => Promise<PlatformSwitches>;
 }
 
 /**
@@ -211,12 +217,19 @@ export async function releasePlatformStop(
 
   // platform_emergency_stop: every settings row, with its audit row, atomically.
   const releasedAt = new Date();
+  // Whether the operator live arm was on just before, for the audit.
+  const armedBefore = (await (deps.readSwitches ?? (() => readPlatformSwitches({ ifMissing: "defaults" })))()).liveBrokerExecution.operatorArmed;
   const rows = await db.transaction(async (tx) => {
     const updated = await tx.update(globalTradingSettingsTable)
       .set({
         emergencyKillSwitch: false,
         killSwitchEngagedAt: null,
         killSwitchReason: null,
+        // Owner decision 2026-12-04: the release disarms live execution.
+        liveBrokerExecutionArmed: false,
+        liveBrokerExecutionArmedAt: null,
+        liveBrokerExecutionArmedBy: null,
+        liveBrokerExecutionArmedBridgeId: null,
         updatedByAdminId: args.actor.userId,
         updatedAt: releasedAt,
       })
@@ -226,8 +239,8 @@ export async function releasePlatformStop(
       adminId: args.actor.userId,
       adminRole: role,
       action: RELEASE_AUDIT_ACTION[args.stop],
-      beforeState: { ...beforeState, emergencyKillSwitch: wasEngaged },
-      afterState: { emergencyKillSwitch: false, rowCount: updated.length, releasedAt: releasedAt.toISOString() },
+      beforeState: { ...beforeState, emergencyKillSwitch: wasEngaged, liveArmWasSet: armedBefore },
+      afterState: { emergencyKillSwitch: false, liveBrokerExecutionArmed: false, rowCount: updated.length, releasedAt: releasedAt.toISOString() },
       reason,
       ipAddress: args.ipAddress ?? null,
     });

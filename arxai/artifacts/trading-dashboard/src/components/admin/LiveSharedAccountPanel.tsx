@@ -334,7 +334,7 @@ export function LiveSharedAccountPanel() {
     mutationFn: (reason: string) =>
       jpost<{ ok: boolean; error?: string; detail?: string }>(
         "/api/admin/trading/reset-kill", { reason }),
-    onSuccess: (r) => { setActionMsg(r.ok ? "Emergency stop released." : `Failed: ${r.error ?? "unknown"}${r.detail ? " — " + r.detail : ""}`); invalidateAll(); },
+    onSuccess: (r) => { setActionMsg(r.ok ? "Emergency stop released. Live execution is disarmed: re-arm it to resume live dispatch." : `Failed: ${r.error ?? "unknown"}${r.detail ? " — " + r.detail : ""}`); invalidateAll(); },
   });
   const killMut = useMutation({
     mutationFn: (reason: string) =>
@@ -664,15 +664,15 @@ export function LiveSharedAccountPanel() {
                 testId="switch-release-kill"
                 label="Release emergency kill switch"
                 helper={stops.safetyCore === "released"
-                  ? "Re-allows live dispatch once the conditions that triggered the kill have been resolved."
+                  ? "Releases the platform emergency stop and disarms live execution: re-arm live before dispatch resumes."
                   : "Releases the platform emergency stop only. It does not release the safety-core kill switch, which is "
                     + (stops.safetyCore === "engaged" ? "engaged" : stops.safetyCore === "unread" ? "counted as engaged because it could not be read" : "not reported")
-                    + ", so live dispatch is not re-allowed by this switch alone."}
+                    + ", so live dispatch is not re-allowed by this switch alone. It also disarms live execution."}
                 checked={!g.emergencyKillSwitch}
                 disabled={!g.emergencyKillSwitch || settingsUnread !== null}
                 busy={releaseMut.isPending}
                 confirmTitle="Release kill switch?"
-                confirmDesc="This releases the platform emergency stop on every settings row and writes an audit row. It does not release the safety-core kill switch or arm live execution. The 16-gate evaluator still applies on every dispatch."
+                confirmDesc="This releases the platform emergency stop on every settings row, disarms live execution (re-arm it before live orders dispatch again) and writes an audit row. It does not release the safety-core kill switch or change traders' own arming. The 16-gate evaluator still applies on every dispatch."
                 confirmLabel="Release"
                 onConfirm={() => {
                   const reason = window.prompt("Reason for releasing the emergency stop (audited, at least 4 characters):")?.trim() ?? "";
