@@ -1,5 +1,6 @@
 import { MT5_ACCOUNT_SNAPSHOT_FRESH_MS, classifyHeartbeatAt, heartbeatAgeSecondsFrom, heartbeatIsOnline } from "./freshness.js";
 import { connectionAccountSnapshot } from "./accountSnapshot.js";
+import { brokerReadEnvironment } from "./environment.js";
 import type {
   BrokerAccountSnapshot,
   BrokerCapabilitySnapshot,
@@ -88,14 +89,6 @@ function maskAccountRef(value: string | null): string | null {
 
 function iso(value: Date | null): string | null {
   return value ? value.toISOString() : null;
-}
-
-function environmentOf(connection: Mt5OwnedConnection): "UNKNOWN" | "DEMO" | "LIVE" {
-  const mode = connection.mode.trim().toUpperCase();
-  const accountType = connection.accountType.trim().toLowerCase();
-  if (mode === "LIVE" || accountType === "live" || accountType === "real") return "LIVE";
-  if (mode === "DEMO" || accountType === "demo") return "DEMO";
-  return "UNKNOWN";
 }
 
 function noReadCapabilities(): BrokerReadCapabilities {
@@ -224,7 +217,7 @@ export class Mt5ReadOnlyAdapter implements ReadOnlyBrokerAdapter {
       accountRefMasked: maskAccountRef(connection.accountNumber),
       brokerName: connection.brokerName,
       serverName: connection.serverName,
-      environment: environmentOf(connection),
+      environment: brokerReadEnvironment(connection.mode, connection.accountType),
       currency: connection.accountCurrency,
       balance: observed ? snapshot.balance : null,
       equity: observed ? snapshot.equity : null,
