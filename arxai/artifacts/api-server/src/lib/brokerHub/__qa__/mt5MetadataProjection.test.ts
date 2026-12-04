@@ -59,3 +59,12 @@ test("mismatched and ownerless MT5 evidence is rejected fail-closed", () => {
     );
   }
 });
+
+test("the metadata environment follows the reported account type", () => {
+  const env = (mode: string, accountType: string) => projectMt5Metadata({
+    userId: 7, connection: { ...connection, mode, accountType }, discoveryObservedAt: null,
+  }).environment;
+  assert.equal(env("LIVE", "demo"), "DEMO");
+  assert.equal(env("DEMO", "real"), "LIVE");
+  assert.equal(env("MOCK", "live"), "UNKNOWN");
+});
