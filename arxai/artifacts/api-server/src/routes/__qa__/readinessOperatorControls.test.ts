@@ -61,7 +61,7 @@ const realConns = await import("../../lib/brokerHub/connections.js");
 mock.module("../../lib/brokerHub/connections.js", {
   namedExports: {
     ...realConns,
-    listUserConnections: async () => [{ status: "connected", lastHeartbeat: new Date(Date.now() - 1_000), accountType: "live" }],
+    getUserActiveConnection: async () => ({ status: "connected", lastHeartbeat: new Date(Date.now() - 1_000), accountType: "live" }),
   },
 });
 mock.module("../meAccountShell.js", {

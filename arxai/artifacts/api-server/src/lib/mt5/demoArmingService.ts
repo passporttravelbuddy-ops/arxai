@@ -18,7 +18,7 @@
 //   - No tokens, no apiKeyHash, no broker passwords are read or written.
 
 import { isHeartbeatAgeSecondsFresh } from "../brokerHub/freshness.js";
-import { listUserConnections } from "../brokerHub/connections.js";
+import { getUserActiveConnection } from "../brokerHub/connections.js";
 import { and, eq } from "drizzle-orm";
 import {
   db,
@@ -83,8 +83,8 @@ export async function getCurrentArmState(userId: number): Promise<{
 
 /** Arm MT5_DEMO_EXECUTION for the user. Refuses unless VERIFIED_DEMO. */
 async function lookupBridgeConnectionId(userId: number): Promise<number | null> {
-  const rows = await listUserConnections(userId, { order: "oldest", limit: 1 });
-  return rows[0]?.id ?? null;
+  // The connection the verification gate judges: freshest heartbeat, not revoked.
+  return (await getUserActiveConnection(userId))?.id ?? null;
 }
 
 export async function armDemoExecution(args: {

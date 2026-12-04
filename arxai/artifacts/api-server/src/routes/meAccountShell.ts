@@ -14,7 +14,7 @@
 //     They see ONLY their own assigned allocation slice + personal P/L.
 //   * Pure read. No execution. No queue inserts. No live broker call.
 
-import { listUserConnections } from "../lib/brokerHub/connections.js";
+import { getUserPrimaryConnection } from "../lib/brokerHub/connections.js";
 import { Router } from "express";
 import { db } from "@workspace/db";
 import {
@@ -213,7 +213,7 @@ export async function computeAccountShell(
     //    singletons directly. Missing rows fall back to safe defaults.
     //    The platform mode comes from the one switch authority, which never
     //    seeds (ifMissing defaults to fail_closed → OFF).
-    const [platform, permRows, mt5Rows, allocRows] = await Promise.all([
+    const [platform, permRows, mt5Conn, allocRows] = await Promise.all([
       loadPlatformSettings(),
       db.select({
         accountRoutingOverride: userTradingPermissionsTable.accountRoutingOverride,
@@ -224,7 +224,7 @@ export async function computeAccountShell(
         .from(userTradingPermissionsTable)
         .where(eq(userTradingPermissionsTable.userId, userId))
         .limit(1),
-      listUserConnections(userId, { order: "oldest", limit: 1 }),
+      getUserPrimaryConnection(userId),
       // T004: user_slot_allocation is the authoritative source for the
       // admin-allocated amount (total / manual / AI sleeve). Read-only;
       // never returned to other users; freeze reason is sanitized below.
@@ -251,7 +251,7 @@ export async function computeAccountShell(
         : override === "shared_master_mt5" ? "SHARED_MASTER_MT5"
         : globalRoutingMode;
     const platformMode = platform.switches.platformMode;
-    const mt5AccountType = String(mt5Rows[0]?.accountType ?? "").toLowerCase();
+    const mt5AccountType = String(mt5Conn?.accountType ?? "").toLowerCase();
     const tradingMode: "DISABLED" | "SIMULATED" | "DEMO" | "LIVE" =
       platformMode === "LIVE" ? "LIVE"
         : platformMode === "DEMO" ? "DEMO"
