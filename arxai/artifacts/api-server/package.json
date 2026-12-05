@@ -68,7 +68,7 @@
     "test:bridge-v2-liveness": "node ../../scripts/validation/run-named-tests.mjs node --experimental-test-module-mocks --import tsx --test --test-force-exit src/lib/bridgeV2/__qa__/liveness.test.ts src/lib/bridgeV2/__qa__/candleEvidence.test.ts",
     "test:broker-hub-account-snapshot": "node ../../scripts/validation/run-named-tests.mjs node --import tsx --test --test-force-exit src/lib/brokerHub/__qa__/accountSnapshot.test.ts",
     "test:broker-hub-account-snapshot-db": "node ../../scripts/validation/run-named-tests.mjs node --import tsx --test --test-force-exit src/lib/brokerHub/__qa__/accountSnapshotReader.test.ts",
-    "test:broker-hub-connections": "node ../../scripts/validation/run-named-tests.mjs node --import tsx --test --test-force-exit src/lib/brokerHub/__qa__/connections.test.ts src/lib/brokerHub/__qa__/oneBridgePerTrader.test.ts",
+    "test:broker-hub-connections": "node ../../scripts/validation/run-named-tests.mjs node --import tsx --test --test-force-exit src/lib/brokerHub/__qa__/connections.test.ts src/lib/brokerHub/__qa__/oneBridgePerTrader.test.ts src/lib/bridgeV2/__qa__/userStatusOwnBridge.test.ts",
     "test:close-only-gate": "node ../../scripts/validation/run-named-tests.mjs node --import tsx --test --test-force-exit src/lib/live/__qa__/closeOnlyGate.test.ts",
     "test:ack-partial-fill": "node ../../scripts/validation/run-named-tests.mjs node --import tsx --test --test-force-exit src/lib/live/__qa__/ackPartialFill.test.ts",
     "test:broker-catalog": "node ../../scripts/validation/run-named-tests.mjs node --import tsx --test --test-force-exit src/routes/__qa__/brokerCatalog.test.ts",

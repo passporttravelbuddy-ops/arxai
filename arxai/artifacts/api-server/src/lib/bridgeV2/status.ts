@@ -380,9 +380,17 @@ export async function buildBridgeV2UserStatus(userId: number): Promise<BridgeV2U
     };
   }
 
-  const heartbeat = await latestAcceptedEvent({ userId, bridgeConnectionId: null }, "HEARTBEAT").catch(() => null);
-  // Fall back to the HEARTBEAT stream's lastEventAt when there is no per-conn
-  // null-keyed event (the user may have a concrete connection id).
+  // The trader's bridge is the one whose HEARTBEAT stream spoke last. A real
+  // bridge always writes under its connection id, so the latest heartbeat
+  // (and the account type it reports) is read for that connection, never only
+  // for unattributed rows.
+  const hbStream = streams
+    .filter((s) => s.messageType === "HEARTBEAT" && s.lastEventAt)
+    .sort((a, b) => b.lastEventAt!.getTime() - a.lastEventAt!.getTime())[0];
+  const heartbeat = hbStream
+    ? await latestAcceptedEvent({ userId, bridgeConnectionId: hbStream.bridgeConnectionId }, "HEARTBEAT").catch(() => null)
+    : null;
+  // Fall back to the HEARTBEAT stream's lastEventAt when no accepted event is found.
   const lastHeartbeatAt = heartbeat?.at ? isoOf(heartbeat.at) : streamLastAt(streams, "HEARTBEAT");
   const ageMs = lastHeartbeatAt ? Date.now() - new Date(lastHeartbeatAt).getTime() : null;
   const liveness = deriveBridgeV2Liveness(ageMs);
