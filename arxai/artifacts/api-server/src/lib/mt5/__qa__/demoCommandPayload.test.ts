@@ -107,7 +107,7 @@ test("a placed order past its own expiration is no longer pending exposure", () 
   assert.equal(demoPendingExpired({}, at), false, "good-till-cancelled stays counted");
   assert.equal(demoPendingExpired(null, at), false);
   const enforce = readFileSync(new URL("../../riskGovernor/enforce.ts", import.meta.url), "utf8");
-  assert.match(enforce, /c\.status === "PLACED_DEMO" && demoPendingExpired\(p, now\.getTime\(\)\)/);
+  assert.match(enforce, /c\.status === "PLACED_DEMO" && \(demoPendingExpired\(p, now\.getTime\(\)\)/);
 });
 
 test("the draft path canonicalises before any check, and the live poll writes the payload last", () => {

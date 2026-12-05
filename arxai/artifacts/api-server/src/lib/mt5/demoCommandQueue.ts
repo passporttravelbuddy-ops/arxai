@@ -52,6 +52,7 @@ import {
 import { freezeAtiDemoConfirmationQuote } from "./atiCostEvidence.js";
 import { recordSecurityEvent } from "../security/events.js";
 import { cancelPendingTicket, demoPendingExpired, normaliseDemoPendingPayload } from "./demoPendingOrder.js";
+import { pendingOrderGoneAtBroker } from "../brokerHub/pendingOrderSweep.js";
 import { canonicaliseDemoPayload } from "./demoCommandPayload.js";
 import { selectExpirableSentRows } from "./demoBridgeContract.js";
 
@@ -349,7 +350,11 @@ export async function findPlacedPendingOrders(userId: number, ticket: string, pl
     .limit(10);
 }
 
-/** The trader's demo pending orders resting at the broker (not past their own expiration), oldest first. */
+/**
+ * The trader's demo pending orders resting at the broker, oldest first: not
+ * past their own expiration, and not shown cancelled in the terminal by the
+ * placing bridge's pending sweeps (brokerHub/pendingOrderSweep.ts).
+ */
 export async function listPlacedPendingOrders(userId: number): Promise<Mt5DemoCommand[]> {
   const rows = await db
     .select()
@@ -361,7 +366,8 @@ export async function listPlacedPendingOrders(userId: number): Promise<Mt5DemoCo
     ))
     .orderBy(asc(mt5DemoCommandsTable.id))
     .limit(100);
-  return rows.filter((r) => !demoPendingExpired(r.payload));
+  const now = Date.now();
+  return rows.filter((r) => !demoPendingExpired(r.payload, now) && !pendingOrderGoneAtBroker(r.bridgeConnectionId, r.brokerTicket, now));
 }
 
 async function loadOwnedCommand(userId: number, commandId: string): Promise<Mt5DemoCommand | null> {

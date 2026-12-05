@@ -14,14 +14,15 @@ root = Path(__file__).resolve().parents[1]
 compiler = shutil.which(os.environ.get('CXX', 'c++'))
 if not compiler:
     raise SystemExit('C++ compiler required for MT5 offline behavior tests (no skip).')
-# v1.31-v1.35 share ArxDemoExecution.mqh: v1.31 still runs the original
+# v1.31-v1.36 share ArxDemoExecution.mqh: v1.31 still runs the original
 # checks against its own poller; v1.32 adds the pending-order / TTL checks.
 for ea, start, defines in (('ReplitMT5BridgeEA_v131.mq5', 'ulong DemoReadTicket(', []),
                            ('ReplitMT5BridgeEA_v132.mq5', 'ulong DemoReadTicketField(', ['-DARX_V132']),
-                           # v1.33-v1.35 share v1.32's poller; v1.35 is the shipping EA.
+                           # v1.33-v1.36 share v1.32's poller; v1.36 is the shipping EA.
                            ('ReplitMT5BridgeEA_v133.mq5', 'ulong DemoReadTicketField(', ['-DARX_V132']),
                            ('ReplitMT5BridgeEA_v134.mq5', 'ulong DemoReadTicketField(', ['-DARX_V132']),
-                           ('ReplitMT5BridgeEA_v135.mq5', 'ulong DemoReadTicketField(', ['-DARX_V132'])):
+                           ('ReplitMT5BridgeEA_v135.mq5', 'ulong DemoReadTicketField(', ['-DARX_V132']),
+                           ('ReplitMT5BridgeEA_v136.mq5', 'ulong DemoReadTicketField(', ['-DARX_V132'])):
     source = (root / ea).read_text()
     with tempfile.TemporaryDirectory(prefix='arx-demo-test-') as folder:
         folder = Path(folder)
