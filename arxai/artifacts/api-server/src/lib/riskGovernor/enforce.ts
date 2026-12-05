@@ -647,7 +647,8 @@ async function loadBrokerFacts(intent: TradeIntent, opts: EnforceOptions, now: D
           .from(tradesTable).where(and(eq(tradesTable.userId, userId), sql`${tradesTable.closedAt} is not null`))
           .orderBy(desc(tradesTable.closedAt)).limit(ACTIVITY_CLOSES))
         .map((c) => ({ closedAt: c.closedAt, pnl: Number(c.pnl ?? 0) }))
-        .concat(demoCloses.filter((c) => !c.partial && c.pnl != null).map((c) => ({ closedAt: c.closedAt, pnl: c.pnl! })))
+        // One entry per closed position, signed by the whole position's result.
+        .concat(demoCloses.filter((c) => !c.partial && c.tradePnl != null).map((c) => ({ closedAt: c.closedAt, pnl: c.tradePnl! })))
         .sort((a, b) => b.closedAt!.getTime() - a.closedAt!.getTime()).slice(0, ACTIVITY_CLOSES);
     if (demoPnl(weekStart) == null) throw new Error("a demo close this week has no known result");
     const openedToday = sided.filter((p) => p.at >= day).length;
