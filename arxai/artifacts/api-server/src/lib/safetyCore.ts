@@ -78,8 +78,11 @@ export interface EmitArgs {
   globalState?: string;
 }
 
-export async function emit(args: EmitArgs): Promise<void> {
-  await db.insert(vaultEventsTable).values({
+type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+/** The append-only vault row, on the database or inside a caller's transaction. */
+async function writeVaultEvent(ex: typeof db | Tx, args: EmitArgs): Promise<void> {
+  await ex.insert(vaultEventsTable).values({
     kind: args.kind,
     severity: args.severity ?? "INFO",
     source: args.source,
@@ -91,9 +94,12 @@ export async function emit(args: EmitArgs): Promise<void> {
     globalState: args.globalState ?? null,
     generatedAtIso: new Date().toISOString(),
   });
-  // SHADOW mirror — hard fail-safe: any thrown error (import, await, etc.)
-  // is swallowed so the main flow keeps running even if the audit vault is
-  // completely unavailable.
+}
+
+// SHADOW mirror — hard fail-safe: any thrown error (import, await, etc.)
+// is swallowed so the main flow keeps running even if the audit vault is
+// completely unavailable.
+async function mirrorToShadowVault(args: EmitArgs): Promise<void> {
   try {
     await shadowCapture({
       eventType: args.kind,
@@ -111,6 +117,11 @@ export async function emit(args: EmitArgs): Promise<void> {
   } catch (err) {
     logger.warn({ err: String(err) }, "shadow vault capture threw (swallowed by emit)");
   }
+}
+
+export async function emit(args: EmitArgs): Promise<void> {
+  await writeVaultEvent(db, args);
+  await mirrorToShadowVault(args);
 }
 
 // ── Status / mode / kill switch ───────────────────────────────────────────
@@ -329,22 +340,43 @@ export interface ResetKillSwitchResult {
   ok: boolean;
   reasons: string[];
   blockers: string[];
+  /** False when the switch was already off, including when a concurrent reset cleared it first. */
+  released?: boolean;
+}
+export interface ResetKillSwitchOptions {
+  /**
+   * Runs inside the reset's transaction after the safety-core rows are
+   * written, for the caller's own audit row (the admin release). If it
+   * throws, nothing of the reset is committed. Not called on a refusal.
+   */
+  inTransaction?: (tx: Tx, outcome: { released: boolean }) => Promise<void>;
 }
 
-export async function resetKillSwitch(args: ResetKillSwitchArgs): Promise<ResetKillSwitchResult> {
+/**
+ * Release the safety-core kill switch. The switch, its RECOVERY_MODE
+ * transition, its vault event and the caller's audit row (options) are one
+ * transaction, and the switch is cleared only while it is still engaged, so
+ * two concurrent resets record one release and one no-op.
+ */
+export async function resetKillSwitch(args: ResetKillSwitchArgs, options: ResetKillSwitchOptions = {}): Promise<ResetKillSwitchResult> {
   const sc = await loadOrCreate();
   const reasons: string[] = [];
   const blockers: string[] = [];
+  const noopEvent = (operationalMode: string, globalState: string): EmitArgs => ({
+    kind: "KILL_SWITCH_RESET", severity: "INFO", source: "KILL_SWITCH",
+    summary: `kill switch reset no-op (already disengaged) by ${args.resetBy}`,
+    payload: { resetBy: args.resetBy, noop: true },
+    reasons: ["kill switch already not engaged"], blockers: [],
+    operationalMode, globalState,
+  });
   if (!sc.killSwitchEngaged) {
-    reasons.push("kill switch already not engaged");
-    await emit({
-      kind: "KILL_SWITCH_RESET", severity: "INFO", source: "KILL_SWITCH",
-      summary: `kill switch reset no-op (already disengaged) by ${args.resetBy}`,
-      payload: { resetBy: args.resetBy, noop: true },
-      reasons, blockers,
-      operationalMode: sc.operationalMode, globalState: sc.globalState,
+    const event = noopEvent(sc.operationalMode, sc.globalState);
+    await db.transaction(async (tx) => {
+      await writeVaultEvent(tx, event);
+      await options.inTransaction?.(tx, { released: false });
     });
-    return { ok: true, reasons, blockers };
+    await mirrorToShadowVault(event);
+    return { ok: true, reasons: [...event.reasons!], blockers, released: false };
   }
   if (args.acknowledgement !== "I_UNDERSTAND_RISK") {
     blockers.push("reset requires acknowledgement = 'I_UNDERSTAND_RISK'");
@@ -358,37 +390,50 @@ export async function resetKillSwitch(args: ResetKillSwitchArgs): Promise<ResetK
     return { ok: false, reasons, blockers };
   }
   const fromState = sc.globalState as gs.GlobalState;
-  await db.update(safetyCoreTable).set({
-    killSwitchEngaged: false,
-    killSwitchEngagedAt: null,
-    killSwitchReason: null,
-    globalState: "RECOVERY_MODE",
-    operationalMode: "OBSERVE_ONLY",
-    updatedAt: new Date(),
-  }).where(eq(safetyCoreTable.id, sc.id));
-  // Record an explicit state transition into RECOVERY_MODE. This is a Safety Core
-  // protocol step (post-incident recovery), not a state-machine-driven transition.
-  await db.insert(stateTransitionsTable).values({
-    fromState,
-    toState: "RECOVERY_MODE",
-    fromSubstates: [],
-    toSubstates: [],
-    changed: fromState !== "RECOVERY_MODE",
-    acceptedSources: ["KILL_SWITCH_RESET"],
-    rejectedSources: [],
-    reasons: [`kill switch reset by ${args.resetBy}`],
-    blockers: [],
-    generatedAtIso: new Date().toISOString(),
-  });
-  reasons.push(`kill switch reset by ${args.resetBy}; system entered RECOVERY_MODE`);
-  await emit({
+  const releaseEvent: EmitArgs = {
     kind: "KILL_SWITCH_RESET", severity: "WARN", source: "KILL_SWITCH",
     summary: `kill switch reset by ${args.resetBy}; entering RECOVERY_MODE`,
     payload: { resetBy: args.resetBy, fromState },
-    reasons, blockers,
+    reasons: [`kill switch reset by ${args.resetBy}; system entered RECOVERY_MODE`], blockers,
     operationalMode: "OBSERVE_ONLY", globalState: "RECOVERY_MODE",
+  };
+  const event = await db.transaction(async (tx) => {
+    const cleared = await tx.update(safetyCoreTable).set({
+      killSwitchEngaged: false,
+      killSwitchEngagedAt: null,
+      killSwitchReason: null,
+      globalState: "RECOVERY_MODE",
+      operationalMode: "OBSERVE_ONLY",
+      updatedAt: new Date(),
+    }).where(and(eq(safetyCoreTable.id, sc.id), eq(safetyCoreTable.killSwitchEngaged, true)))
+      .returning({ id: safetyCoreTable.id });
+    if (!cleared.length) {
+      // A concurrent reset released it between the read and this write.
+      const noop = noopEvent(sc.operationalMode, sc.globalState);
+      await writeVaultEvent(tx, noop);
+      await options.inTransaction?.(tx, { released: false });
+      return noop;
+    }
+    // Record an explicit state transition into RECOVERY_MODE. This is a Safety Core
+    // protocol step (post-incident recovery), not a state-machine-driven transition.
+    await tx.insert(stateTransitionsTable).values({
+      fromState,
+      toState: "RECOVERY_MODE",
+      fromSubstates: [],
+      toSubstates: [],
+      changed: fromState !== "RECOVERY_MODE",
+      acceptedSources: ["KILL_SWITCH_RESET"],
+      rejectedSources: [],
+      reasons: [`kill switch reset by ${args.resetBy}`],
+      blockers: [],
+      generatedAtIso: new Date().toISOString(),
+    });
+    await writeVaultEvent(tx, releaseEvent);
+    await options.inTransaction?.(tx, { released: true });
+    return releaseEvent;
   });
-  return { ok: true, reasons, blockers };
+  await mirrorToShadowVault(event);
+  return { ok: true, reasons: [...event.reasons!], blockers, released: event === releaseEvent };
 }
 
 // ── Drive global state from upstream signals (called periodically + on events) ─

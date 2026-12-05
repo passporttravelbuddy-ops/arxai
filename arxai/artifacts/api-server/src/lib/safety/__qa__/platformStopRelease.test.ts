@@ -30,7 +30,8 @@ import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import express from "express";
 import { and, asc, eq, gte, inArray } from "drizzle-orm";
-import { adminActionAuditLogTable, db, globalTradingSettingsTable, safetyCoreTable, usersTable } from "@workspace/db";
+import { adminActionAuditLogTable, db, globalTradingSettingsTable, safetyCoreTable, stateTransitionsTable, usersTable, vaultEventsTable } from "@workspace/db";
+import { resetKillSwitch } from "../../safetyCore.js";
 import { engagePlatformStop, releasePlatformStop, RELEASE_AUDIT_ACTION } from "../platformStopWriter.js";
 import { platformStop } from "../platformSwitches.js";
 import adminTradingRouter from "../../../routes/adminTrading.js";
@@ -161,6 +162,39 @@ test("releasing one stop never touches the other", async () => {
   const core = (await db.select().from(safetyCoreTable).orderBy(asc(safetyCoreTable.id)))[0]!;
   assert.equal(core.operationalMode, "OBSERVE_ONLY", "the safety core comes back observe-only (never re-armed)");
   assert.equal((await audits(RELEASE_AUDIT_ACTION.safety_core_kill_switch)).length, auditBefore + 1, "audited");
+});
+
+test("safety-core release is one transaction: a failed audit write commits nothing", async () => {
+  await setCore(true);
+  const transitions = (await db.select().from(stateTransitionsTable)).length;
+  const resets = (await db.select().from(vaultEventsTable).where(eq(vaultEventsTable.kind, "KILL_SWITCH_RESET"))).length;
+  await assert.rejects(
+    resetKillSwitch({ resetBy: "qa", acknowledgement: "I_UNDERSTAND_RISK" }, { inTransaction: async () => { throw new Error("qa audit write failed"); } }),
+    /qa audit write failed/,
+  );
+  const core = (await db.select().from(safetyCoreTable).orderBy(asc(safetyCoreTable.id)))[0]!;
+  assert.equal(core.killSwitchEngaged, true, "the switch stays engaged when its audit cannot be written");
+  assert.equal((await db.select().from(stateTransitionsTable)).length, transitions, "no transition committed");
+  assert.equal((await db.select().from(vaultEventsTable).where(eq(vaultEventsTable.kind, "KILL_SWITCH_RESET"))).length, resets, "no vault event committed");
+  assert.deepEqual((await platformStop()).sources.includes("safety_core_kill_switch"), true);
+});
+
+test("concurrent safety-core releases record exactly one release", async () => {
+  await setCore(true);
+  const transitions = async () => (await db.select().from(stateTransitionsTable))
+    .filter((t) => t.toState === "RECOVERY_MODE" && (t.acceptedSources as string[]).includes("KILL_SWITCH_RESET")).length;
+  const before = await transitions();
+  const auditBefore = (await audits(RELEASE_AUDIT_ACTION.safety_core_kill_switch)).length;
+  const results = await Promise.all(Array.from({ length: 4 }, () => releasePlatformStop({
+    stop: "safety_core_kill_switch", reason: "qa concurrent release", actor: { userId: adminId, role: "ADMIN" },
+    source: "system_kill_switch_reset", acknowledgement: "I_UNDERSTAND_RISK",
+  })));
+  assert.ok(results.every((r) => r.ok), "every request succeeds (one releases, the rest are no-ops)");
+  assert.equal(await transitions(), before + 1, "one RECOVERY_MODE transition");
+  const rows = (await audits(RELEASE_AUDIT_ACTION.safety_core_kill_switch)).slice(auditBefore);
+  assert.equal(rows.length, 4, "every request is audited");
+  assert.equal(rows.filter((r) => (r.beforeState as Record<string, unknown>)["releasedByThisRequest"] !== false).length, 1, "exactly one audit row records the release");
+  assert.equal((await platformStop()).sources.includes("safety_core_kill_switch"), false);
 });
 
 test("authorization and reason: refused, nothing written", async () => {
