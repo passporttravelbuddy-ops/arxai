@@ -203,6 +203,7 @@
     "test:platform-switches": "node ../../scripts/validation/run-named-tests.mjs node --import tsx --test --test-force-exit --test-concurrency=1 src/lib/safety/__qa__/platformSwitches.test.ts",
     "test:arming-keeps-trader-stop": "node ../../scripts/validation/run-named-tests.mjs node --import tsx --experimental-test-module-mocks --test --test-force-exit --test-concurrency=1 src/lib/live/__qa__/armingKeepsTraderStop.test.ts",
     "test:platform-stop-release": "node ../../scripts/validation/run-named-tests.mjs node --import tsx --test --test-force-exit --test-concurrency=1 src/lib/safety/__qa__/platformStopRelease.test.ts",
+    "test:arm-live-refuses-either-stop": "node ../../scripts/validation/run-named-tests.mjs node --import tsx --test --test-force-exit --test-concurrency=1 src/routes/__qa__/armLiveRefusesEitherStop.test.ts",
     "test:legacy-gates-action-aware": "node ../../scripts/validation/run-named-tests.mjs node --import tsx --test --test-force-exit --test-concurrency=1 src/routes/__qa__/legacyGatesActionAware.test.ts",
     "test:shared-live-pause": "node ../../scripts/validation/run-named-tests.mjs node --import tsx --test --test-force-exit --test-concurrency=1 src/lib/safety/__qa__/sharedLivePause.test.ts",
     "test:fix-agent-route": "node ../../scripts/validation/run-named-tests.mjs node --import tsx --experimental-test-module-mocks --test --test-force-exit src/routes/__qa__/adminFixAgentRoute.test.ts",
