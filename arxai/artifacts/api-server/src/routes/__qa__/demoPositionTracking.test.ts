@@ -297,8 +297,13 @@ test("demo close valuation: evidence order and direction", () => {
   const at = new Date("2026-12-03T10:00:00Z");
   const base = { id: 1, symbol: "X", direction: "SELL", entryPrice: 100, stopLoss: 110, closedAt: at, realized: null, lots: 2, fills: [], lastReported: null };
   const money = (move: number, lots: number) => move * lots;
-  const one = (o: object, m: typeof money | (() => null) = money) => { const [c] = valueDemoCloses({ ...base, ...o }, m); return [c!.pnl, c!.basis]; };
-  assert.deepEqual(one({ realized: 7, lastReported: -5 }), [7, "REALIZED"]);
+  // The position's close (the one non-partial entry): the whole trade's result and its evidence.
+  const one = (o: object, m: typeof money | (() => null) = money) => {
+    const c = valueDemoCloses({ ...base, ...o }, m).find((x) => !x.partial);
+    return [c!.tradePnl, c!.basis];
+  };
+  assert.deepEqual(one({ realized: 7, lastReported: -5, endedBy: "ARX" }), [7, "REALIZED"]);
+  assert.deepEqual(one({ realized: 7, lastReported: -5 }), [2, "LAST_REPORTED"], "a remainder the broker held is counted on top of the realized slices");
   assert.deepEqual(one({ fills: [{ at, lots: 2, price: 90 }] }), [20, "CLOSE_FILLS"]);
   assert.deepEqual(one({ fills: [{ at, lots: 1, price: 90 }], lastReported: -3 }), [7, "LAST_REPORTED"]);
   assert.deepEqual(one({}), [-20, "LOSS_AT_STOP"]);
@@ -306,6 +311,57 @@ test("demo close valuation: evidence order and direction", () => {
   assert.deepEqual(one({ stopLoss: null }), [null, "UNKNOWN"]);
   assert.deepEqual(one({ fills: [{ at, lots: 2, price: 90 }] }, () => null), [null, "UNKNOWN"]);
   assert.deepEqual(one({ fills: [{ at, lots: 2, price: 90 }], lastReported: -3 }, () => null), [-3, "LAST_REPORTED"]);
+});
+
+test("a remainder the broker closed at a loss is counted on top of ARX's realized partial close", async () => {
+  // Regression: the row keeps the realized P/L of ARX's partial close when the
+  // broker later stops listing the rest, and that realized figure was taken as
+  // the whole position's result, so the remainder's loss was never counted.
+  await db.update(mt5ConnectionTable).set({ accountCurrency: "USD" }).where(eq(mt5ConnectionTable.id, bridgeId));
+  await seedEntry();
+  await sync([eaPosition()]);
+  await seedClose(1.105, 0.05);
+  await sync([eaPosition({ lot: 0.05, profit: -80 })]);
+  // What executionReconciler records for that partial close: 0.05 lots x 50 pips = +25 USD.
+  await db.update(livePositionsTable).set({ realizedProfitLoss: 25 }).where(eq(livePositionsTable.userId, userId));
+  const t0 = Date.now();
+  for (let i = 0; i < DEMO_ABSENCE_POLICY.requiredReliableAbsences; i++) {
+    const at = new Date(t0 + i * DEMO_ABSENCE_POLICY.minimumAbsentAgeMs);
+    await ingestOwnDemoSnapshot({ ...(await conn()), lastHeartbeat: at }, [], at);
+  }
+  assert.equal((await rows())[0]!.status, "CLOSED");
+  const ctx = await demoContext();
+  assert.ok(Math.abs(ctx.daily.realizedPnl! - -55) < 0.01, `+25 closed by ARX and -80 last reported for the rest = -55 USD, got ${ctx.daily.realizedPnl}`);
+  const act = await loadTradingActivity(userId, "DEMO");
+  assert.deepEqual([act!.tradesToday, act!.consecutiveLosses, act!.lastClosedWasLoss, Math.round(act!.weekRealizedPnl)], [1, 1, true, -55]);
+});
+
+test("demo close valuation: each part counts once, at its own time", () => {
+  const yesterday = new Date("2026-12-02T10:00:00Z");
+  const today = new Date("2026-12-03T10:00:00Z");
+  const base = { id: 1, symbol: "X", direction: "BUY", entryPrice: 100, stopLoss: 90, closedAt: today, realized: null, lots: 2, fills: [], lastReported: null };
+  const money = (move: number, lots: number) => move * lots;
+  const sumSince = (cs: ReturnType<typeof valueDemoCloses>, since: Date) =>
+    cs.filter((c) => c.closedAt >= since).reduce((s, c) => s + c.pnl!, 0);
+
+  // ARX closed half yesterday at +10, the broker stopped the rest out today.
+  const stopped = valueDemoCloses({ ...base, fills: [{ at: yesterday, lots: 1, price: 110 }], endedBy: "BROKER" }, money);
+  assert.equal(sumSince(stopped, today), -10, "today counts the stop-out alone, never netted down by yesterday's gain");
+  assert.equal(sumSince(stopped, yesterday), 0);
+  assert.deepEqual(stopped.filter((c) => !c.partial).map((c) => [c.tradePnl, c.basis]), [[0, "LOSS_AT_STOP"]], "one trade, signed by its whole result");
+  // The same with the realized P/L on record and the fills unpriceable: one figure at the close.
+  const realized = valueDemoCloses({ ...base, fills: [{ at: yesterday, lots: 1, price: null }], realized: 10, endedBy: "BROKER", lastReported: -25 }, money);
+  assert.deepEqual(realized.map((c) => [c.pnl, c.basis, c.partial]), [[-15, "LAST_REPORTED", false]]);
+  // ARX closed it all, in two fills on two days: each at its own time, the last is the close.
+  const both = valueDemoCloses({ ...base, fills: [{ at: yesterday, lots: 1, price: 110 }, { at: today, lots: 1, price: 95 }] }, money);
+  assert.deepEqual(both.map((c) => [c.pnl, c.partial, c.tradePnl ?? null]), [[10, true, null], [-5, false, 5]]);
+  assert.equal(sumSince(both, today), -5);
+  // The entry fill not on record: the row's lots are what was left; the events say who closed it.
+  assert.deepEqual(valueDemoCloses({ ...base, entryKnown: false, realized: 7, lots: 1, lastReported: -20, endedBy: "BROKER" }, money)
+    .map((c) => [c.pnl, c.basis]), [[-13, "LAST_REPORTED"]]);
+  assert.deepEqual(valueDemoCloses({ ...base, entryKnown: false, realized: 7, lots: 1 }, money).map((c) => [c.pnl, c.basis]), [[7, "REALIZED"]]);
+  // A remainder with no evidence of its result leaves the close unknown, never the realized slices alone.
+  assert.deepEqual(valueDemoCloses({ ...base, realized: 10, stopLoss: null, endedBy: "BROKER" }, money).map((c) => [c.pnl, c.basis]), [[null, "UNKNOWN"]]);
 });
 
 test("a size the EA rounds to two decimals is the size that filled, never 0 lots", async () => {

@@ -4,11 +4,17 @@
 // was invisible to the daily loss limit, the weekly limit, the losing streak
 // and the cooldown.
 //
-// A risk count, not a booked result. Per position, in this order of evidence:
-// the realized P/L on record; the ARX close fills priced from the entry; the
-// broker's last reported floating P/L for what was still open when the broker
-// stopped listing it; the loss at its stop. With none of these the close is
-// `pnl: null` and the rules that need it refuse, never read it as zero.
+// A risk count, not a booked result. Per position: what ARX closed (each ARX
+// close fill priced from the entry, at its own time; else the realized P/L on
+// record, which adds up those same slices), plus what the broker ended without
+// an ARX close (its last reported floating P/L for what was still open when it
+// stopped listing the position; else the loss at its stop). With neither the
+// close is `pnl: null` and the rules that need it refuse, never read it as zero.
+//
+// Each figure is counted once, at its own time: a partial close ARX filled
+// yesterday stays in yesterday, so it never nets down today's loss, and the
+// realized P/L of ARX's slices never stands in for a remainder the broker
+// closed at a loss.
 
 import { and, eq, inArray, isNotNull } from "drizzle-orm";
 import { db, arxSymbolSpecsTable, mt5DemoCommandsTable, positionEventsTable } from "@workspace/db";
@@ -17,16 +23,35 @@ import { demoCommandAccount, sameBrokerAccountRef } from "../positions/ticketAcc
 import { decideContractSize, resolveQuoteToAccountFx } from "../mt5/contractSize.js";
 
 export type DemoCloseBasis = "REALIZED" | "CLOSE_FILLS" | "LAST_REPORTED" | "LOSS_AT_STOP" | "UNKNOWN";
-export interface DemoClose { positionId: number; closedAt: Date; pnl: number | null; basis: DemoCloseBasis; partial: boolean }
+export interface DemoClose {
+  positionId: number; closedAt: Date;
+  /**
+   * The result counted at closedAt: a partial close's own; on the final close,
+   * what was not already counted at an earlier partial close's time.
+   */
+  pnl: number | null;
+  basis: DemoCloseBasis; partial: boolean;
+  /** Final close only (partial false): the whole position's result, for the losing streak and the cooldown. */
+  tradePnl?: number | null;
+}
 
 export interface DemoClosePosition {
   id: number; symbol: string; direction: string; entryPrice: number; stopLoss: number | null;
   closedAt: Date | null; realized: number | null;
-  /** Lots the entry filled. */
+  /** Lots the entry filled; the row's remaining lots when the entry fill is not on record (entryKnown false). */
   lots: number;
   fills: ReadonlyArray<{ at: Date; lots: number | null; price: number | null }>;
   /** Broker floating P/L in the last list that held it (what was still open then). */
   lastReported: number | null;
+  /**
+   * How the position ended, from its last position event: "ARX" when the ARX
+   * close filled and the broker stopped listing it (CLOSED), "BROKER" when the
+   * broker stopped listing it with lots ARX had not closed (BROKER_ABSENT).
+   * Absent or null: no such event (the lots ARX closed decide).
+   */
+  endedBy?: "ARX" | "BROKER" | null;
+  /** false when the entry fill is not on record: no ARX close fills are seen and `lots` is what the row has left. */
+  entryKnown?: boolean;
 }
 
 const LOT_EPS = 1e-6;
@@ -41,9 +66,6 @@ export function valueDemoCloses(
 ): DemoClose[] {
   const sign = p.direction.toUpperCase() === "SELL" ? -1 : 1;
   const open = p.closedAt == null;
-  if (!open && finite(p.realized)) {
-    return [{ positionId: p.id, closedAt: p.closedAt!, pnl: p.realized, basis: "REALIZED", partial: false }];
-  }
   const priced = p.fills.map((f) => ({
     ...f,
     pnl: finite(f.price) && f.price > 0 && finite(f.lots) && f.lots > 0 && p.entryPrice > 0
@@ -55,20 +77,50 @@ export function valueDemoCloses(
   }
   const closedAt = p.closedAt!;
   const closedLots = p.fills.reduce((s, f) => s + (finite(f.lots) && f.lots > 0 ? f.lots : 0), 0);
-  const remainder = p.lots - closedLots;
-  const fillsTotal = priced.every((f) => f.pnl != null) ? priced.reduce((s, f) => s + f.pnl!, 0) : null;
-  const one = (pnl: number | null, basis: DemoCloseBasis): DemoClose[] =>
-    [{ positionId: p.id, closedAt, pnl, basis: pnl == null ? "UNKNOWN" : basis, partial: false }];
-  if (p.fills.length > 0 && remainder <= LOT_EPS) {
-    if (fillsTotal != null) return one(fillsTotal, "CLOSE_FILLS");
-    // One fill closed it all: the last reported P/L was for the same lots.
-    return p.fills.length === 1 ? one(p.lastReported, "LAST_REPORTED") : one(null, "UNKNOWN");
+  // What the broker ended without an ARX close.
+  const restLots = p.endedBy === "ARX" ? 0
+    : p.entryKnown === false ? (p.endedBy === "BROKER" ? p.lots : 0)
+    : Math.max(0, p.lots - closedLots);
+  const hasRest = restLots > LOT_EPS;
+
+  // What ARX closed: each priced fill at its own time; else the realized P/L
+  // on record (the same slices, one figure, counted at the close); else, when
+  // one fill closed it all, the last reported P/L (for the same lots).
+  let pieces: DemoClose[] = [];
+  let arx: number | null;
+  let arxBasis: DemoCloseBasis;
+  if (p.fills.length > 0 && priced.every((f) => f.pnl != null)) {
+    pieces = priced.map((f) => ({ positionId: p.id, closedAt: f.at, pnl: f.pnl, basis: "CLOSE_FILLS" as const, partial: true }));
+    arx = priced.reduce((s, f) => s + f.pnl!, 0);
+    arxBasis = "CLOSE_FILLS";
+  } else if (finite(p.realized)) {
+    arx = p.realized; arxBasis = "REALIZED";
+  } else if (p.fills.length === 0) {
+    arx = 0; arxBasis = "CLOSE_FILLS";
+  } else if (!hasRest && p.fills.length === 1 && finite(p.lastReported)) {
+    arx = p.lastReported; arxBasis = "LAST_REPORTED";
+  } else {
+    arx = null; arxBasis = "UNKNOWN";
   }
-  if (fillsTotal == null) return one(null, "UNKNOWN");
-  if (finite(p.lastReported)) return one(fillsTotal + p.lastReported, "LAST_REPORTED");
-  const atStop = finite(p.stopLoss) && p.stopLoss > 0 && p.entryPrice > 0
-    ? money(sign * (p.stopLoss - p.entryPrice), remainder > 0 ? remainder : p.lots, p.stopLoss) : null;
-  return one(atStop == null ? null : fillsTotal + Math.min(0, atStop), "LOSS_AT_STOP");
+
+  let rest: number | null = 0;
+  let restBasis: DemoCloseBasis = arxBasis;
+  if (hasRest) {
+    if (finite(p.lastReported)) { rest = p.lastReported; restBasis = "LAST_REPORTED"; }
+    else {
+      const atStop = finite(p.stopLoss) && p.stopLoss > 0 && p.entryPrice > 0
+        ? money(sign * (p.stopLoss - p.entryPrice), restLots, p.stopLoss) : null;
+      rest = atStop == null ? null : Math.min(0, atStop); restBasis = "LOSS_AT_STOP";
+    }
+  }
+  const tradePnl = arx == null || rest == null ? null : arx + rest;
+  if (pieces.length > 0 && !hasRest && tradePnl != null) {
+    // ARX closed it all: its last fill is the close.
+    const last = pieces.reduce((a, b) => (b.closedAt.getTime() >= a.closedAt.getTime() ? b : a));
+    return pieces.map((c) => (c === last ? { ...c, partial: false, tradePnl } : c));
+  }
+  const pnl = tradePnl == null ? null : pieces.length > 0 ? rest : tradePnl;
+  return [...pieces, { positionId: p.id, closedAt, pnl, basis: pnl == null ? "UNKNOWN" : hasRest ? restBasis : arxBasis, partial: false, tradePnl }];
 }
 
 /** Every demo close of this trader since `since` (and partial closes of positions still open), newest first. */
@@ -120,6 +172,8 @@ export async function loadDemoCloses(userId: number, accountCurrency: string, si
       id: r.id, symbol: r.symbol, direction: r.direction, entryPrice: entry?.fillPrice ?? r.entryPrice, stopLoss: r.stopLoss,
       closedAt: r.status === "CLOSED" ? r.closedAt : null, realized: recorded,
       lots: (entry && lotsOf(entry)) ?? r.lotSize, fills, lastReported: finite(last) ? last : null,
+      endedBy: gone?.type === "CLOSED" ? "ARX" : gone?.type === "BROKER_ABSENT" ? "BROKER" : null,
+      entryKnown: entry != null,
     }, money));
   }
   return out.filter((c) => c.closedAt >= since).sort((a, b) => b.closedAt.getTime() - a.closedAt.getTime());
