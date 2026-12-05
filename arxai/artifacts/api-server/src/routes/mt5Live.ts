@@ -34,6 +34,7 @@ import { chooseSnapshotRow, connectionAccount, sameBrokerAccountRef } from "../l
 import { readLiveRowsByTicket } from "../lib/positions/livePositionByTicket.js";
 import { scheduleGuardian } from "../lib/positionGuardian/reconcile.js";
 import { atiCostReceiptFromResult } from "../lib/mt5/atiCostEvidence.js";
+import { pendingSweepFromBody, recordPendingOrderSweep, terminalSweepIsReliable } from "../lib/brokerHub/pendingOrderSweep.js";
 
 const router = Router();
 
@@ -517,16 +518,20 @@ router.post("/mt5/positions-snapshot", bridgeAuthPerUserOnly, (req: AugReq, res)
 );
 
 // ── POST /api/mt5/pending-snapshot ─────────────────────────────────────────
-// EA v1.50 pushes the broker's pending-order list every ~5s. ARX has no
-// user-facing live pending-order view yet, but the endpoint MUST exist so the
-// EA stops 404ing every cycle. Validate + acknowledge the count honestly;
-// never fabricate or persist a phantom order.
+// The EA (v1.55) pushes the terminal's COMPLETE pending-order list every cycle,
+// right after its positions list. The list is recorded per bridge in memory
+// (brokerHub/pendingOrderSweep.ts) so an order cancelled or deleted in the
+// terminal stops being listed and counted as pending exposure once reliable
+// sweeps in a row leave it out. Nothing is persisted, and no row or command
+// status changes. A list whose count disagrees with its entries, or with an
+// unreadable ticket, is acknowledged and ignored. Demo bridges post the same
+// list to /api/mt5/demo-pending-snapshot (mt5DemoBridge.ts).
 router.post("/mt5/pending-snapshot", bridgeAuthPerUserOnly, async (req: AugReq, res) => {
   const conn = requireLiveBridge(req, res);
   if (!conn) return;
-  const b = (req.body ?? {}) as Record<string, unknown>;
-  const pending = Array.isArray(b["pending"]) ? (b["pending"] as unknown[]) : [];
-  res.json({ ok: true, received: pending.length, ...LIVE_SAFETY_ENVELOPE });
+  const sweep = pendingSweepFromBody(req.body);
+  if (sweep.complete) recordPendingOrderSweep(conn.id, sweep.tickets, { reliable: terminalSweepIsReliable(conn) });
+  res.json({ ok: true, received: sweep.received, recorded: sweep.complete, ...LIVE_SAFETY_ENVELOPE });
 });
 
 export default router;

@@ -24,6 +24,7 @@ import { classifyHeartbeatAgeMs, MT5_CLOSE_HEARTBEAT_ALLOWANCE_MS, heartbeatAllo
 import { livePositionLedger, livePositionColumns } from "../positions/ledger.js";
 import { loadDemoCloses } from "./demoCloses.js";
 import { demoPendingExpired } from "../mt5/demoPendingOrder.js";
+import { pendingOrderGoneAtBroker } from "../brokerHub/pendingOrderSweep.js";
 import { listMyLivePendingOrders, type LivePendingOrderView } from "../live/livePendingOrders.js";
 import { EPISTEMIC_STATUSES } from "../live/unknownClassifier.js";
 import { readOpenPositions, RISK_COUNT_BASIS } from "../positions/openPositions.js";
@@ -591,7 +592,10 @@ async function loadBrokerFacts(intent: TradeIntent, opts: EnforceOptions, now: D
       const lots = Number(p["lotSize"]);
       if ((side !== "BUY" && side !== "SELL") || !Number.isFinite(lots)) continue;
       if (!isLiveQueueRow(c.status, c.createdAt, now)) continue;
-      if (c.status === "PLACED_DEMO" && demoPendingExpired(p, now.getTime())) continue;
+      // A resting order past its own expiration, or one the placing bridge's
+      // pending sweeps show was cancelled in the terminal, is no longer exposure.
+      if (c.status === "PLACED_DEMO" && (demoPendingExpired(p, now.getTime())
+        || pendingOrderGoneAtBroker(c.bridgeConnectionId, c.brokerTicket, now.getTime()))) continue;
       inFlight.push({ ref: `demo_command:${c.commandId}`, symbol: String(p["symbol"] ?? ""), side, lots, at: c.createdAt, kind: "pending" });
     }
   }

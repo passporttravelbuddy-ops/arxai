@@ -1,6 +1,6 @@
 // Phase 28-MT5-DEMO-ARMING sub-phase 3B — EA-facing demo command surface.
 //
-// Two endpoints, both behind `bridgeAuthPerUserOnly`:
+// Three endpoints, all behind `bridgeAuthPerUserOnly`:
 //
 //   GET  /api/mt5/demo-commands-poll
 //     Returns SENT_TO_MT5_DEMO commands owned by the user whose bridge
@@ -20,6 +20,13 @@
 //     the reporting user AND bridge connection; only mutates rows in
 //     SENT_TO_MT5_DEMO (or a row the expiry sweep FAILED, for a late broker
 //     success) and is idempotent.
+//
+//   POST /api/mt5/demo-pending-snapshot
+//     The demo terminal's COMPLETE working pending-order list ({ pending:
+//     [{ ticket, ... }], count }), posted after its positions list each cycle.
+//     Recorded in memory per bridge (brokerHub/pendingOrderSweep.ts) so a
+//     pending order cancelled in the terminal stops counting as exposure once
+//     reliable sweeps in a row leave it out. Writes no row. Demo bridges only.
 //
 // SAFETY:
 //   - bridgeAuthPerUserOnly enforces token -> userId.
@@ -46,6 +53,8 @@ import {
 } from "../lib/mt5/demoCommandReconciler.js";
 import { recordSecurityEvent } from "../lib/security/events.js";
 import { bridgeAuthPerUserOnly } from "./mt5.js";
+import { pendingSweepFromBody, recordPendingOrderSweep, terminalSweepIsReliable } from "../lib/brokerHub/pendingOrderSweep.js";
+import { isExplicitDemo } from "../lib/mt5/ownDemoSnapshot.js";
 import { connectionAccount } from "../lib/positions/ticketAccount.js";
 import { scheduleGuardian } from "../lib/positionGuardian/reconcile.js";
 import { DEMO_BROKER_RESULT_STATUSES } from "@workspace/domain/safety-contracts/executionMode";
@@ -267,6 +276,19 @@ router.post("/mt5/demo-command-result", bridgeAuthPerUserOnly, async (req, res) 
     commandId: result.command?.commandId,
     status: result.command?.status,
   });
+});
+
+// ── POST /api/mt5/demo-pending-snapshot ─────────────────────────────────────
+router.post("/mt5/demo-pending-snapshot", bridgeAuthPerUserOnly, async (req, res) => {
+  const conn = (req as Request & { mt5Connection?: Mt5Connection }).mt5Connection;
+  if (!conn || conn.userId == null) { res.status(401).json({ error: "AUTH_REQUIRED" }); return; }
+  if (!isExplicitDemo(conn)) {
+    res.status(403).json({ error: "BRIDGE_NOT_DEMO_ACCOUNT", detail: "Live bridges post their pending list to /api/mt5/pending-snapshot." });
+    return;
+  }
+  const sweep = pendingSweepFromBody(req.body);
+  if (sweep.complete) recordPendingOrderSweep(conn.id, sweep.tickets, { reliable: terminalSweepIsReliable(conn) });
+  res.json({ ok: true, received: sweep.received, recorded: sweep.complete });
 });
 
 export default router;

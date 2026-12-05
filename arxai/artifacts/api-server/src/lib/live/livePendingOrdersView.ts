@@ -15,6 +15,7 @@ export type LivePendingCommandRow = {
   payload: unknown;
   createdAt: Date | null;
   resultRecordedAt?: Date | null;
+  bridgeConnectionId?: number | null;
 };
 
 export type LivePendingOrderView = {
@@ -43,6 +44,8 @@ export type LivePendingOrderView = {
 export type LivePendingControlState = {
   latestModify?: ReadonlyMap<string, { price: number | null; stopLoss: number | null; takeProfit: number | null }>;
   inFlight?: ReadonlySet<string>;
+  /** True when the placing bridge's pending sweeps show the order left the broker (brokerHub/pendingOrderSweep.ts). */
+  goneAtBroker?: (bridgeConnectionId: number | null | undefined, ticket: string) => boolean;
 };
 
 const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : null);
@@ -64,6 +67,7 @@ export function selectWorkingPendingOrders(
     const p = (r.payload ?? {}) as Record<string, unknown>;
     const expEpoch = num(p["expirationEpoch"]);
     if (expEpoch != null && expEpoch * 1000 <= nowMs) continue; // expired at the broker
+    if (control.goneAtBroker?.(r.bridgeConnectionId, ticket)) continue; // cancelled / deleted in the terminal
     seen.add(ticket);
     const mod = control.latestModify?.get(r.commandId) ?? null;
     out.push({

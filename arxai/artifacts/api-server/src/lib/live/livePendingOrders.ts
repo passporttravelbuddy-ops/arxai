@@ -1,9 +1,10 @@
 // Live pending orders — the user's MT5 pending orders (Buy/Sell Limit, Stop,
 // Stop Limit) that ARX placed through the live pipeline.
 //
-// There is no EA snapshot of working pending orders yet, so this list is built
-// from the command ledger (arx_live_commands): a PLACE_LIVE_PENDING_ORDER whose
-// last EA result reported a broker order ticket. It is per-user. Rows ARX can
+// The list is built from the command ledger (arx_live_commands): a
+// PLACE_LIVE_PENDING_ORDER whose last EA result reported a broker order ticket.
+// The EA's pending-order sweeps (POST /api/mt5/pending-snapshot, kept in memory
+// by brokerHub/pendingOrderSweep.ts) only take orders OUT of it. It is per-user. Rows ARX can
 // cancel / modify (LIVE_ACKNOWLEDGED) say so (`controllable`); a broker-
 // confirmed modify from ARX overlays its price / SL / TP (livePendingControl.ts).
 //
@@ -17,6 +18,10 @@
 //   • NOT when a live position carries the same ticket — MT5 gives the position
 //     opened by a pending order the order's ticket, so the order has filled.
 //   • NOT after its own expiration time.
+//   • NOT once the placing bridge's reliable pending sweeps, which listed the
+//     ticket before, have left it out several times in a row for long enough
+//     (cancelled or deleted in the terminal). After a restart that evidence is
+//     gathered again, and until then the order stays listed and counted.
 //   • However old it is, and however many there are: a good-till-cancelled
 //     order can rest for months, and the Risk Governor counts every one of
 //     these, so the screen shows every one it counts.
@@ -26,6 +31,7 @@
 import { db, arxLiveCommandsTable } from "@workspace/db";
 import { and, desc, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { sameBrokerAccountRef } from "../positions/ticketAccount.js";
+import { pendingOrderGoneAtBroker } from "../brokerHub/pendingOrderSweep.js";
 import { livePositionLedger, livePositionColumns } from "../positions/ledger.js";
 
 import { WORKING_PENDING_STATUSES, selectWorkingPendingOrders, type LivePendingOrderView } from "./livePendingOrdersView.js";
@@ -105,5 +111,8 @@ export async function listMyLivePendingOrders(userId: number, nowMs: number = Da
       }
     }
   }
-  return selectWorkingPendingOrders(recent, positionTickets, nowMs, { latestModify, inFlight });
+  return selectWorkingPendingOrders(recent, positionTickets, nowMs, {
+    latestModify, inFlight,
+    goneAtBroker: (bridgeConnectionId, ticket) => pendingOrderGoneAtBroker(bridgeConnectionId, ticket, nowMs),
+  });
 }
