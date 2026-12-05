@@ -848,12 +848,16 @@ router.post("/admin/live-shared/arm-live-execution", async (req, res) => {
   // The switch preconditions come from the one switch authority (strictest
   // row wins); the raw row above is only the write target and audit snapshot.
   const sw = await readPlatformSwitches();
+  // Both install-wide stops (the platform emergency stop and the safety-core
+  // kill switch), as dispatch reads them; unreadable counts as engaged.
+  const stop = await platformStopWith(sw);
 
-  // Kill switch trumps everything.
-  if (sw.emergencyStop.engaged) {
+  // A stop trumps everything: never arm live while either stop is engaged.
+  if (stop.engaged) {
     res.status(409).json({
       ok: false, error: "KILL_SWITCH_ACTIVE",
-      detail: "Emergency kill switch is engaged. Release it before arming live execution.",
+      detail: `${stop.reason ?? "A platform stop is engaged."} Release it before arming live execution.`,
+      platformStopSources: stop.sources,
     });
     return;
   }
@@ -932,7 +936,7 @@ router.post("/admin/live-shared/arm-live-execution", async (req, res) => {
     { id: "shared_live_enabled", ok: settingsRow.sharedLiveTradingEnabled === true },
     { id: "platform_mode_live", ok: sw.platformMode === "LIVE" },
     { id: "live_enabled", ok: sw.venueEnabled.LIVE },
-    { id: "kill_released", ok: sw.readable && !sw.emergencyStop.engaged },
+    { id: "kill_released", ok: sw.readable && stop.readable && !stop.engaged },
     { id: "approved_users", ok: approvedCount > 0 },
     { id: "user_limits", ok: approvedWithCaps > 0 && approvedWithCaps === approvedCount },
   ];
