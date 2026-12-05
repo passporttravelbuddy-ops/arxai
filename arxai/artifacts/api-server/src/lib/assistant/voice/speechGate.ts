@@ -74,6 +74,8 @@ export interface SpeechGateInput {
   outputs?: ToolOutput[];
   /** What the user said/typed this turn (echoing their own figures is allowed). */
   userText?: string;
+  /** The user's earlier messages in this conversation (ids they said before ground an id echo only). */
+  earlierUserTexts?: readonly string[];
   /** Text the ARX text verifier already released to this user. */
   trusted?: readonly string[];
 }
@@ -94,7 +96,7 @@ function hasVerifierMarkup(seg: string): boolean {
 }
 
 export function gateSpeech(input: SpeechGateInput): SpeechGateResult {
-  const idx = buildEvidenceIndex(input.outputs ?? [], input.userText ?? "");
+  const idx = buildEvidenceIndex(input.outputs ?? [], input.userText ?? "", input.earlierUserTexts ?? []);
   const trusted = (input.trusted ?? []).flatMap(t => splitSegments(t).map(s => normalizeForSpeechMatch(s.text))).filter((t) => t.length > 0);
   const segments: SpeechSegment[] = [];
   const findings: Finding[] = [];
@@ -168,10 +170,12 @@ export interface VoiceTurnGateResult {
  * tools, so the evidence is the user's own words only: any figure, ticket, time,
  * execution or probability claim the model adds is withheld from speech and
  * marked/removed in the displayed text exactly as the text verifier does.
+ * earlierUserTexts are the user's earlier messages in the conversation, as on
+ * the text path: an id the user said before may be repeated, nothing more.
  */
-export function gateVoiceTurn(rawTranscript: string, userText: string, outputs: ToolOutput[] = []): VoiceTurnGateResult {
-  const shown = verifyAnswer(rawTranscript, outputs, userText);
-  const spoken = gateSpeech({ text: rawTranscript, outputs, userText });
+export function gateVoiceTurn(rawTranscript: string, userText: string, outputs: ToolOutput[] = [], earlierUserTexts: readonly string[] = []): VoiceTurnGateResult {
+  const shown = verifyAnswer(rawTranscript, outputs, userText, earlierUserTexts);
+  const spoken = gateSpeech({ text: rawTranscript, outputs, userText, earlierUserTexts });
   return {
     display: shown.text,
     speech: spoken.speech,

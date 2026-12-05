@@ -1567,7 +1567,9 @@ router.post("/me/assistant/conversations/:id/voice", requireUser, voiceUpload.si
     }
     if (!voiceAborted && assistantTranscript.trim()) {
       const tProviderDone = nowMs();
-      const gated = gateVoiceTurn(assistantTranscript, userTranscript);
+      // Earlier user messages in this conversation (user-scoped history above;
+      // this turn is not stored yet): an id the user said before may be echoed.
+      const gated = gateVoiceTurn(assistantTranscript, userTranscript, [], voiceOrdered.filter((m) => m.role === "user").map((m) => m.content));
       const tGated = nowMs();
       assistantTranscript = gated.display;
       sendVoice({ type: "transcript", data: gated.display });

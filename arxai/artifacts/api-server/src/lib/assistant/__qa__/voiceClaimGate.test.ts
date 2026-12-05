@@ -198,7 +198,7 @@ test("gpt-audio route holds model audio until the transcript is gated", () => {
   const end = route.indexOf("router.post(", start + 10);
   const voice = route.slice(start, end);
   const loopStart = voice.indexOf("for await (const event of stream)");
-  const gateAt = voice.indexOf("gateVoiceTurn(assistantTranscript, userTranscript)");
+  const gateAt = voice.indexOf("gateVoiceTurn(assistantTranscript, userTranscript,");
   assert.ok(loopStart > 0 && gateAt > loopStart, "gate runs after the stream completes");
   const loop = voice.slice(loopStart, gateAt);
   assert.ok(!/sendVoice\(\{ type: "audio_chunk"/.test(loop), "no audio is sent while the model is still generating");
@@ -273,4 +273,29 @@ test("number words cannot reach recorded audio as unchecked financial facts", ()
     assert.equal(result.audioMayPlay, false, text);
     assert.ok(!result.speech.includes(text));
   }
+});
+
+test("voice follow-up: an id the user said in an earlier turn may be repeated aloud, and nothing else", () => {
+  const earlier = ["Did action 5123 go through?", "close ticket 70011224 please"];
+  const echo = "I don't have a recorded result for action 5123 yet.";
+  // Same follow-up as the text path (#216): the id is the user's own.
+  const ok = gateVoiceTurn(echo, "what about it now", [], earlier);
+  assert.equal(ok.audioMayPlay, true, "the user's own earlier id is not a fabrication");
+  assert.equal(ok.speech, echo);
+  assert.equal(gateVoiceTurn("I can't see ticket #70011224 in your open positions.", "and the ticket", [], earlier).audioMayPlay, true);
+  // Without the earlier turns the same echo is withheld, as before.
+  assert.equal(gateVoiceTurn(echo, "what about it now", []).audioMayPlay, false);
+  // A different id, a price or a fill is never grounded by an earlier id.
+  assert.equal(gateVoiceTurn("I don't have a recorded result for action 5124 yet.", "what about it now", [], earlier).audioMayPlay, false);
+  const price = gateVoiceTurn("EURUSD is trading at 5123 right now.", "and the price", [], earlier);
+  assert.equal(price.audioMayPlay, false);
+  assert.ok(!price.speech.includes("5123"));
+  const fill = gateVoiceTurn("Action 5123 was filled.", "did it fill", [], earlier);
+  assert.equal(fill.audioMayPlay, false);
+  assert.ok(!fill.speech.includes("was filled"));
+});
+
+test("the voice route passes this conversation's earlier user messages to the gate", () => {
+  const route = src("../../../routes/meAssistant.ts");
+  assert.match(route, /gateVoiceTurn\(assistantTranscript, userTranscript, \[\], voiceOrdered\.filter\(\(m\) => m\.role === "user"\)\.map\(\(m\) => m\.content\)\)/);
 });

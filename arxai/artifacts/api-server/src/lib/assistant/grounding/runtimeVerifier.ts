@@ -63,8 +63,8 @@ export interface VerifyReport {
 }
 
 /** Whole-answer form (used by the eval harness and anywhere text is not streamed). */
-export function verifyAnswer(answer: string, outputs: ToolOutput[], userText = ""): VerifyReport {
-  const gate = new ClaimGate(buildEvidenceIndex(outputs, userText));
+export function verifyAnswer(answer: string, outputs: ToolOutput[], userText = "", earlierUserTexts: readonly string[] = []): VerifyReport {
+  const gate = new ClaimGate(buildEvidenceIndex(outputs, userText, earlierUserTexts));
   const text = gate.push(answer) + gate.end();
   return { text: text + gate.footer(), findings: gate.findings, segments: gate.segments, failedClosed: gate.failedClosed };
 }

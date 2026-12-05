@@ -64,7 +64,7 @@ describe("voice latency measurement", () => {
     assert.match(tts, /router\.get\("\/admin\/voice\/latency", requireUser, requireOperator/);
     // The baseline is taken when the model's first audio arrives, before the gate runs.
     const firstAudioIdx = assistant.indexOf("if (tProviderFirstAudio === null) tProviderFirstAudio = nowMs();");
-    const gateIdx = assistant.indexOf("const gated = gateVoiceTurn(assistantTranscript, userTranscript);");
+    const gateIdx = assistant.indexOf("const gated = gateVoiceTurn(assistantTranscript, userTranscript,");
     assert.ok(firstAudioIdx > 0 && gateIdx > firstAudioIdx);
   });
 });
