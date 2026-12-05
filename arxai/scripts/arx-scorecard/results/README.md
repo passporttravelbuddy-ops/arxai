@@ -1,5 +1,33 @@
 # Latest Tier 1 measurement
 
+**TIER 1 COMPLETE — READY FOR BROKER VALIDATION** at candidate `c57fbd7c933aa2876e1b5ca484e43f55468b29c5` (2026-12-05).
+
+- Architecture: **25/25 PASS**. All five domains were re-attested in this pass: Risk Governor,
+  Trade Engine, Position Guardian, Broker Hub and Platform Safety. Each domain's changed source since
+  its last full review was read as full files or full diffs, and its suites were run on a disposable
+  PostgreSQL.
+- Two defects found in this pass are fixed at this commit, each with a test that fails on the old code:
+  - #217: a DEMO position partly closed by ARX and finished by the broker counted only ARX's
+    part in the loss limits.
+  - #218: live could be armed during a safety-core stop.
+- Verification: **3/3 PASS**: types, 90/90 guards (40/40 guard self-tests) and regressions, from
+  CI run 47514006327 on this exact commit.
+- Operations: **5 UNKNOWN, 1 FAIL (not deployed)**. All six are owner actions.
+- The live-model Eleanor eval on this commit **PASSED** (run 47514009339): 51/51 answered,
+  102/103 claims verified, 0 leaked. The previous run, on `fd2b4efcd`, failed on a checker false
+  positive (fixed by #220); that failure is recorded.
+- This is not a claim of production readiness. Residual limits, EA defects that need an owner
+  recompile, and the owner-only operations gates are listed in the evidence limitations.
+
+[Offline dashboard](2026-12-05-c57fbd7c/index.html) ·
+[CSV](2026-12-05-c57fbd7c/scorecard.csv) ·
+[Metrics](2026-12-05-c57fbd7c/metrics.json) ·
+[Evidence and log digests](2026-12-05-c57fbd7c/evidence.json)
+
+# Previous measurement: 2026-12-03, `bc3495892`
+
+The text below describes that commit only.
+
 **TIER 1 NOT COMPLETE** at candidate `bc3495892631a901f63b93795c170d555ff213dd` (2026-12-03).
 
 - Architecture: **4 PASS, 1 FAIL, 20 UNKNOWN** of 25. PASS: `platform-safety.authority`,
