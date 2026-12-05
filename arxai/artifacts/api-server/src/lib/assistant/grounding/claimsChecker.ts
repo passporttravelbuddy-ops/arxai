@@ -276,8 +276,15 @@ const STATUS_ENUMERATION = /\bwhether\s+(?:it(?:['’]s|\s+is)|the\s+(?:order|tr
 // In "I'll tell you the fill price, slippage, lot filled, and whether it
 // executed", "lot filled" names a field Eleanor offers to report, not a result.
 // Needs the offer verb, only bare field names before it and no figure.
-const OFFERED_FILL_FIELD = /\bI(?:['’]ll|\s+(?:will|can|could))\s+(?:tell|show|give)\s+you\s+the\s+(?:(?:fill price|slippage|lot size|fill time|execution time|status),\s*)+(?:the\s+)?lots?\s+$/i;
+const FILL_FIELD = String.raw`(?:(?:exact|actual)\s+)?(?:fill price|entry price|slippage|lot size|filled size|fill time|execution time|status|ticket(?:\s+number)?)`;
+const OFFER_TO_REPORT = String.raw`\bI(?:['’]ll|\s+(?:will|can|could))\s+(?:tell|show|give)\s+you\s+the\s+`;
+const OFFERED_FILL_FIELD = new RegExp(`${OFFER_TO_REPORT}(?:${FILL_FIELD},\\s*)+(?:the\\s+)?lots?\\s+$`, "i");
 const OFFERED_FILL_FIELD_END = /^\s*(?:,?\s*and\s+whether\b|[.?!]?\s*$)/i;
+// The same offer naming the field "filled size" ("I can tell you the exact
+// status, fill price, slippage, filled size, ticket, and execution time"):
+// only bare field names on either side, up to the end of the sentence.
+const OFFERED_FILLED_SIZE_BEFORE = new RegExp(`${OFFER_TO_REPORT}(?:${FILL_FIELD},\\s*)*$`, "i");
+const OFFERED_FILLED_SIZE_AFTER = new RegExp(`^\\s+size(?:\\s*,\\s*(?:and\\s+)?${FILL_FIELD})*\\s*(?:,?\\s*and\\s+whether\\b|[.?!]?\\s*$)`, "i");
 
 /** Explicit identities, including FX pairs absent from this turn's evidence. */
 function namedSymbols(text: string, idx: EvidenceIndex): string[] {
@@ -604,6 +611,7 @@ export function checkSegment(seg: Segment, idx: EvidenceIndex): { claims: Claim[
     if ((!EXECUTION_CONTEXT.test(clause) && !inheritedContext) || EXECUTION_NEGATED.test(clause)) continue;
     if (/^\s*(?:executed|filled|placed)\s*$/i.test(clause) && STATUS_ENUMERATION.test(before)) continue;
     if (/^filled$/i.test(m[0]) && OFFERED_FILL_FIELD.test(before) && OFFERED_FILL_FIELD_END.test(raw.slice(m.index + m[0].length))) continue;
+    if (/^filled$/i.test(m[0]) && OFFERED_FILLED_SIZE_BEFORE.test(before) && OFFERED_FILLED_SIZE_AFTER.test(raw.slice(m.index + m[0].length))) continue;
     // A bare coordinated verb shares the preceding auxiliary: "will be
     // executed and filled", "was not executed and filled". An explicit new
     // auxiliary ("and was filled") makes a separate affirmative claim.
