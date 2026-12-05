@@ -25,7 +25,8 @@
 //                            is written in the same transaction.
 //   safety_core_kill_switch  delegated to its owner, lib/safetyCore.ts
 //                            resetKillSwitch() (acknowledgement required; it
-//                            drops to OBSERVE_ONLY / RECOVERY_MODE), then audited.
+//                            drops to OBSERVE_ONLY / RECOVERY_MODE); the audit
+//                            row is written inside the reset's transaction.
 //
 // A release never touches the other stop and never arms or opens anything:
 // platform mode, venue enables and the safety-core mode are not raised (the
@@ -190,9 +191,24 @@ export async function releasePlatformStop(
   };
 
   if (args.stop === "safety_core_kill_switch") {
+    const releasedAt = new Date();
+    // The audit row is written inside the reset's transaction: the switch,
+    // its transition, its vault event and this row commit together or not at all.
     const r = await resetKillSwitch({
       resetBy: args.resetBy ?? `${role.toLowerCase()}:${args.actor.userId ?? "unknown"}`,
       acknowledgement: args.acknowledgement ?? "",
+    }, {
+      inTransaction: async (tx, outcome) => {
+        await tx.insert(adminActionAuditLogTable).values({
+          adminId: args.actor.userId,
+          adminRole: role,
+          action: RELEASE_AUDIT_ACTION[args.stop],
+          beforeState: outcome.released ? beforeState : { ...beforeState, releasedByThisRequest: false },
+          afterState: { stop: args.stop, engaged: false, releasedAt: releasedAt.toISOString() },
+          reason,
+          ipAddress: args.ipAddress ?? null,
+        });
+      },
     });
     if (!r.ok) {
       return {
@@ -201,16 +217,6 @@ export async function releasePlatformStop(
         safetyCore: { reasons: r.reasons, blockers: r.blockers },
       };
     }
-    const releasedAt = new Date();
-    await db.insert(adminActionAuditLogTable).values({
-      adminId: args.actor.userId,
-      adminRole: role,
-      action: RELEASE_AUDIT_ACTION[args.stop],
-      beforeState,
-      afterState: { stop: args.stop, engaged: false, releasedAt: releasedAt.toISOString() },
-      reason,
-      ipAddress: args.ipAddress ?? null,
-    });
     logger.warn({ stop: args.stop, source: args.source, actorUserId: args.actor.userId, wasEngaged }, "safety-core kill switch released (audited)");
     return { ok: true, stop: args.stop, wasEngaged, releasedAt, rows: [], safetyCore: { reasons: r.reasons, blockers: r.blockers } };
   }
