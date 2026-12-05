@@ -77,6 +77,12 @@ export interface EvidenceIndex {
   /** Symbols/instrument names seen in evidence (so "V75" etc. are not claims). */
   symbols: Set<string>;
   toolNames: string[];
+  /**
+   * Ids (3+ digit runs) the user typed in EARLIER turns of this conversation.
+   * They ground a ticket/id echo only — never a number, price or execution
+   * claim, and never the requested-command exemptions keyed on userText.
+   */
+  earlierUserIds?: ReadonlySet<string>;
 }
 
 export interface ToolOutput {
@@ -237,8 +243,9 @@ function executionOf(obj: Record<string, unknown>, tool: string, path: string, f
 
 const SYMBOL_KEYS = /^(symbol|displaySymbol|instrument|market|name|ticker|pair)$/;
 
-export function buildEvidenceIndex(outputs: ToolOutput[], userText = ""): EvidenceIndex {
-  const idx: EvidenceIndex = { userText, numbers: [], times: [], strings: [], executions: [], symbols: new Set(), toolNames: outputs.map((o) => o.name), marketStates: collectMarketStateFacts(outputs.filter(o => o.name !== "getCompanyFilingResearch" && (o.result as { authority?: { evidenceClass?: string } } | null)?.authority?.evidenceClass !== "RESEARCH_ONLY")) };
+export function buildEvidenceIndex(outputs: ToolOutput[], userText = "", earlierUserTexts: readonly string[] = []): EvidenceIndex {
+  const earlierUserIds = new Set(earlierUserTexts.flatMap((t) => t.match(/(?<!\d)\d{3,}(?!\d)/g) ?? []));
+  const idx: EvidenceIndex = { userText, earlierUserIds, numbers: [], times: [], strings: [], executions: [], symbols: new Set(), toolNames: outputs.map((o) => o.name), marketStates: collectMarketStateFacts(outputs.filter(o => o.name !== "getCompanyFilingResearch" && (o.result as { authority?: { evidenceClass?: string } } | null)?.authority?.evidenceClass !== "RESEARCH_ONLY")) };
   const seen = new WeakSet<object>();
 
   const walk = (v: unknown, key: string, path: string, tool: string, frame: Frame, depth: number): void => {

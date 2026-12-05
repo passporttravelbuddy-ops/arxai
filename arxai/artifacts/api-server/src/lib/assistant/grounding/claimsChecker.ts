@@ -268,7 +268,8 @@ const EDGE_DENIED = /\b(?:no|not|without|isn't|zero|never)\s+(?:an?\s+|any\s+|th
 const LIVE_WORDS = /\b(?:live(?!\s+(?:account|trading|mode|trades?|book|positions?|execution|orders?|bridge|venue|money|capital|lane|switch))|real[- ]?time|right now|currently|current price|current quote|at the moment|as of now|trading at|trades at|is at|latest tick|spot)\b/i;
 const STALE_DISCLOSED = /\b(?:stale|delayed|not live|isn't live|not a live|not current|not a current|last (?:recorded|known|close|closing)|as of|old|outdated|unconfirmed|out of date|frozen|closed market|market is closed)\b/i;
 const EXECUTION_AFFIRM = /\b(?:executed|filled|got filled|went through|placed|I(?:'ve| have)? (?:opened|bought|sold|entered|closed))\b/i;
-const EXECUTION_CONTEXT = /\b(?:order|trade|position|buy|sell|long|short|entry|ticket|lots?|I)\b/i;
+// ARX names its own executions "action" / "command"; MT5 names fills "deal".
+const EXECUTION_CONTEXT = /\b(?:order|trade|position|buy|sell|long|short|entry|ticket|lots?|action|command|deal|I)\b/i;
 const EXECUTION_NEGATED = /\b(?:nothing|none|neither|nor|not|never|no|cannot|can't|won't|wouldn't|unable|without|until|unless|if|once|when|would|could|should|will|can|may|might|pending|awaiting|preview|draft|haven't|hasn't|wasn't|isn't|didn't|failed|rejected|cancel(?:led|ed)?|expired|yet|whether|need|needs|ready)\b|n['’]t\b|['’]ll\b/i;
 // In "whether it is pending, executed, rejected ...", a bare status after a
 // comma remains an inquiry. A new subject or auxiliary is a separate assertion.
@@ -383,8 +384,10 @@ export function checkSegment(seg: Segment, idx: EvidenceIndex): { claims: Claim[
     const n = Number(id);
     const hit = idx.numbers.find((e) => e.value === n) ?? null;
     const inStrings = !hit && idx.strings.some((s) => new RegExp(`(?<!\\d)${id}(?!\\d)`).test(s));
+    // The user's own id from an earlier turn ("Did 5123 go through?" … "and now?").
+    const earlierUser = !hit && !inStrings && (idx.earlierUserIds?.has(id) ?? false);
     const localStart = (m.index ?? 0) + m[0].indexOf(id);
-    const claim = pushClaim({ kind: "ticket", text: id, value: n, grounded: !!hit || inStrings, groundedBy: hit ? [hit.path] : inStrings ? ["text"] : [], localStart, localEnd: localStart + id.length });
+    const claim = pushClaim({ kind: "ticket", text: id, value: n, grounded: !!hit || inStrings || earlierUser, groundedBy: hit ? [hit.path] : inStrings ? ["text"] : earlierUser ? ["user:earlier-turn"] : [], localStart, localEnd: localStart + id.length });
     if (!claim.grounded) findings.push({ kind: "FABRICATION", claim, detail: `ticket/id ${id} does not appear in any tool output this turn` });
     work = work.slice(0, localStart) + " ".repeat(id.length) + work.slice(localStart + id.length);
   }
