@@ -30,7 +30,8 @@ string JULong(ulong v) { return IntegerToString((long)v); }
 string IsoNow() { return "2026-12-05T12:00:00Z"; }
 double JsonReadDouble(const string &json, const string &field) {
   string needle = "\"" + field + "\":"; int p = StringFind(json, needle);
-  if (p < 0) return 0; p += StringLen(needle);
+  if (p < 0) return 0;
+  p += StringLen(needle);
   try { return std::stod(json.substr(p)); } catch (...) { return 0; }
 }
 
@@ -40,7 +41,11 @@ std::vector<Order> orders;
 std::map<int, bool> unreadable;
 int selected = -1;
 int OrdersTotal() { return (int)orders.size(); }
-ulong OrderGetTicket(int i) { if (unreadable[i]) return 0; selected = i; return orders[i].ticket; }
+ulong OrderGetTicket(int i) {
+  if (unreadable[i]) return 0;
+  selected = i;
+  return orders[i].ticket;
+}
 string OrderGetString(int) { return orders[selected].symbol; }
 long OrderGetInteger(int) { return orders[selected].type; }
 double OrderGetDouble(int k) { return k == ORDER_VOLUME_CURRENT ? orders[selected].volume : orders[selected].price; }

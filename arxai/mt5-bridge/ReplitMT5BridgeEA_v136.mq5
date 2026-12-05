@@ -1934,7 +1934,12 @@ bool ArxVersionNewer(const string offered, const string current)
    for(int k = 0; k < n; k++)
    {
       ushort c = StringGetCharacter(offered, k);
-      if(c == '.') { if(partEmpty) return false; partEmpty = true; continue; }
+      if(c == '.')
+      {
+         if(partEmpty) return false;
+         partEmpty = true;
+         continue;
+      }
       if(c < '0' || c > '9') return false;
       partEmpty = false;
    }
