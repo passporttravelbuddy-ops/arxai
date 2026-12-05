@@ -352,6 +352,28 @@ test("live: after a partial close the remainder stays guarded; after the full cl
   assert.equal(await reconcilePosition("LIVE", userId, TICKET, { trigger: "fill", submit: accept }), null);
 });
 
+test("live: an unchanged escalation is recorded once, again after 15 minutes, and at once when it changes", async () => {
+  await seedLive({ brokerStop: 1.095, syncedAgoMs: 10 * 60_000 });
+  const t0 = new Date();
+  const first = await reconcilePosition("LIVE", userId, TICKET, { trigger: "sweep", submit: accept, now: t0 });
+  assert.equal(first!.assessment.action, "ESCALATE");
+  assert.ok(first!.auditEventId, "the escalation is recorded (and alerted) when it starts");
+  for (let i = 1; i <= 3; i++) {
+    const again = await reconcilePosition("LIVE", userId, TICKET, { trigger: "snapshot", submit: accept, now: new Date(t0.getTime() + i * 5_000) });
+    assert.equal(again!.assessment.action, "ESCALATE");
+    assert.equal(again!.auditEventId, null, "an identical escalation seconds later is not re-recorded");
+  }
+  assert.equal((await events()).length, 1);
+  const later = await reconcilePosition("LIVE", userId, TICKET, { trigger: "snapshot", submit: accept, now: new Date(Date.now() + 16 * 60_000) });
+  assert.ok(later!.auditEventId, "re-recorded after 15 minutes, so the hourly alert keeps firing");
+  const reconnect = await reconcilePosition("LIVE", userId, TICKET, { trigger: "reconnect", submit: accept });
+  assert.ok(reconnect!.auditEventId, "a reconnect re-records it");
+  await seedLive({ brokerStop: null, syncedAgoMs: 5_000 });
+  const changed = await reconcilePosition("LIVE", userId, TICKET, { trigger: "snapshot", submit: refuse });
+  assert.ok(changed!.auditEventId, "a different state is recorded at once");
+  assert.equal((await events())[0]!.severity, "critical");
+});
+
 // ── The escalation reaches the trader ───────────────────────────────────────
 
 /** Notifications are fire-and-forget: wait until `n` rows exist (or the deadline passes). */

@@ -335,15 +335,19 @@ export async function reconcilePosition(venue: GuardianVenue, userId: number, ti
     ? `${assessment.reason} The restore was refused (${correction.reason}); please set the stop yourself.`
     : assessment.reason;
 
-  // Audit: every finding that needs action, every correction, and any change
-  // of state; an unchanged healthy or waiting state is re-recorded at most
-  // every 15 minutes so a snapshot every few seconds does not flood the trail.
+  // Audit: every correction and any change of state; an unchanged state,
+  // including an unchanged escalation, is re-recorded at most every 15
+  // minutes so a snapshot every few seconds does not flood the trail. An
+  // escalation is recorded (and alerted) the moment it starts or changes, and
+  // its 15-minute re-record keeps the hourly alert bucket firing.
   let auditEventId: number | null = null;
   const prev = await lastGuardianEvent(userId, venue, ticket, facts.governed.positionRowId);
-  const prevKey = (prev?.details as Record<string, unknown> | null)?.["state"];
+  const prevDetails = prev?.details as Record<string, unknown> | null | undefined;
+  const sameState = prev != null && prevDetails?.["state"] === stateKey(assessment)
+    && (prevDetails?.["escalated"] === true) === escalate;
   // After a bridge reconnect every governed position is re-recorded once.
-  const quiet = opts.trigger !== "reconnect" && !escalate && !correction.attempted && prev != null && prevKey === stateKey(assessment)
-    && now.getTime() - new Date(prev.createdAt).getTime() < UNCHANGED_AUDIT_INTERVAL_MS;
+  const quiet = opts.trigger !== "reconnect" && !correction.attempted && sameState
+    && now.getTime() - new Date(prev!.createdAt).getTime() < UNCHANGED_AUDIT_INTERVAL_MS;
   if (!quiet) {
     try {
       const [row] = await logRiskEvent({
