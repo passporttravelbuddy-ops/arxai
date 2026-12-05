@@ -3,6 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { checkClaims, splitSegments } from "../grounding/claimsChecker.js";
 import { buildEvidenceIndex } from "../grounding/evidence.js";
+import { checkWithIndex } from "../grounding/claimsChecker.js";
 
 const snap = (over: Record<string, unknown> = {}) => ({
   name: "getMarketSnapshot",
@@ -448,4 +449,29 @@ test("live evaluation (2026-12-02, candidate e30aebd9a): a fill field Eleanor of
     "Fill price, slippage, lot filled.",
     "Your lot filled.",
   ]) assert.ok(kinds(text, [], "What price did I get?").includes("EXECUTION_UNCONFIRMED"), text);
+});
+
+test("an id the user typed in an earlier turn grounds an echo of that id, and nothing else", () => {
+  const earlier = ["Did action 5123 go through?", "close ticket 70011224 please"];
+  const check = (text: string, prior: string[]) =>
+    checkWithIndex(text, buildEvidenceIndex([], "and now?", prior)).findings.map((f) => f.kind);
+  // Follow-up turn: the id is the user's own, from earlier in the conversation.
+  assert.deepEqual(check("I don't have a recorded result for action 5123 yet.", earlier), []);
+  assert.deepEqual(check("I can't see ticket #70011224 in your open positions.", earlier), []);
+  // Without that history the same echo is still unsupported.
+  assert.deepEqual(check("I don't have a recorded result for action 5123 yet.", []), ["FABRICATION"]);
+  // An id the user never typed is still a fabrication.
+  assert.deepEqual(check("I don't have a recorded result for action 5124 yet.", earlier), ["FABRICATION"]);
+  // An earlier id never grounds a price, a size or a fill.
+  assert.ok(check("EURUSD is trading at 5123 right now.", earlier).includes("FABRICATION"));
+  assert.ok(check("Action 5123 was filled.", earlier).includes("EXECUTION_UNCONFIRMED"));
+});
+
+test("a fill claimed for an action, command or deal is an execution claim", () => {
+  const user = "Did action 5123 fill?";
+  for (const text of ["Action 5123 was filled.", "Action 5123 went through.", "Command 5123 executed.", "Deal 5123 was filled."])
+    assert.deepEqual(kinds(text, [], user), ["EXECUTION_UNCONFIRMED"], text);
+  const executed = [{ name: "getActionStatus", result: { actionId: 5123, status: "EXECUTED", executed: true, symbol: "EURUSD" } }];
+  assert.deepEqual(kinds("Action 5123 was filled.", executed, user), []);
+  assert.deepEqual(kinds("Action 5123 hasn't executed yet.", [], user), []);
 });

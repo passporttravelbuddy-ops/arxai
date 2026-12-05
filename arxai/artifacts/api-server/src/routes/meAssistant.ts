@@ -1307,6 +1307,9 @@ router.post("/me/assistant/conversations/:id/messages", requireUser, safe(async 
     maxTurns: MAX_TURNS_PER_REQUEST,
     forceStructuralRead,
     userText,
+    // This conversation's earlier user messages (user-scoped history above):
+    // an id the user typed before may be echoed back in a follow-up.
+    earlierUserTexts: ordered.filter((m) => m.role === "user").map((m) => m.content),
     toolResultChars: TOOL_RESULT_MODEL_CHARS,
     streamChat: streamToolChat,
     dispatch: (name, parsedArgs) => dispatchTool(name, parsedArgs, userId, req, safetyEnvelope),

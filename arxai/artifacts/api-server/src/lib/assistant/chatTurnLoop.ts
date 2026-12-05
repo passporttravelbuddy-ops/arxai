@@ -48,6 +48,8 @@ export interface ChatTurnLoopInput {
   maxTurns: number;
   forceStructuralRead: boolean;
   userText: string;
+  /** The user's earlier messages in this conversation (ids they typed ground an id echo). */
+  earlierUserTexts?: readonly string[];
   toolResultChars: number;
   streamChat: StreamChat;
   dispatch: (name: string, args: Record<string, unknown>) => Promise<unknown>;
@@ -103,7 +105,7 @@ export async function runChatTurnLoop(input: ChatTurnLoopInput): Promise<ChatTur
 
     // Every visible character passes the claim gate, which is built from the
     // evidence gathered so far (all tool outputs before this turn + the user's text).
-    const gate = new ClaimGate(buildEvidenceIndex(outputs, input.userText));
+    const gate = new ClaimGate(buildEvidenceIndex(outputs, input.userText, input.earlierUserTexts ?? []));
     let turnContent = "";
     const toolCallsAcc: Record<number, { id: string; name: string; args: string }> = {};
     let finishReason: string | null = null;
