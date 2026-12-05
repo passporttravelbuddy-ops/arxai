@@ -142,7 +142,7 @@
     "test:risk-governor-rr-daily": "node ../../scripts/validation/run-named-tests.mjs node --import tsx --test --test-force-exit src/lib/riskGovernor/__qa__/rewardRiskAndDailyLimits.test.ts",
     "test:risk-governor-effective-views": "node ../../scripts/validation/run-named-tests.mjs node --import tsx --test --test-force-exit src/lib/riskGovernor/__qa__/effectiveLimitViews.test.ts",
     "test:risk-governor-paper-facts": "node ../../scripts/validation/run-named-tests.mjs node --import tsx --test --test-force-exit src/lib/riskGovernor/__qa__/paperBookFacts.test.ts",
-    "test:risk-governor-broker-activity": "node ../../scripts/validation/run-named-tests.mjs node --import tsx --test --test-force-exit src/lib/riskGovernor/__qa__/brokerActivityWindow.test.ts",
+    "test:risk-governor-broker-activity": "node ../../scripts/validation/run-named-tests.mjs node --import tsx --test --test-force-exit src/lib/riskGovernor/__qa__/brokerActivityWindow.test.ts src/lib/riskGovernor/__qa__/liveExposureUnbounded.test.ts",
     "test:position-guardian-manage": "node ../../scripts/validation/run-named-tests.mjs node --import tsx --test --test-force-exit src/lib/positionGuardian/__qa__/manage.test.ts",
     "test:trade-engine-pipeline": "node ../../scripts/validation/run-named-tests.mjs node --import tsx --test --test-force-exit src/lib/tradeEngine/__qa__/pipeline.test.ts",
     "test:trade-engine-staged": "node ../../scripts/validation/run-named-tests.mjs node --import tsx --test --test-force-exit src/lib/tradeEngine/__qa__/stagedContract.test.ts",
