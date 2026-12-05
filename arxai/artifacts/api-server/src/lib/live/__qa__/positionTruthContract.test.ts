@@ -168,33 +168,42 @@ function liveRow(over: Partial<LivePosition> = {}): LivePosition {
 }
 
 test("adapter — user-owned fresh row maps to a verified live position", () => {
-  const v = classifyLivePosition(liveRow(), { snapshotReliable: true, now: NOW });
+  const v = classifyLivePosition(liveRow(), { now: NOW });
   assert.equal(v.category, "verified_live_position");
   assert.equal(v.isVerifiedLive, true);
 });
 
 test("adapter — user-owned row without broker ticket is unsynced (no advice, no exposure)", () => {
-  const v = classifyLivePosition(liveRow({ brokerPositionId: null }), { snapshotReliable: true, now: NOW });
+  const v = classifyLivePosition(liveRow({ brokerPositionId: null }), { now: NOW });
   assert.equal(v.category, "unsynced_unknown");
   assert.equal(v.adviceAllowed, false);
   assert.equal(v.countsTowardExposure, false);
 });
 
 test("adapter — user-owned row lagging current price counts as exposure but withholds advice", () => {
-  const v = classifyLivePosition(liveRow({ currentPrice: null, unrealizedProfitLoss: null }), {
-    snapshotReliable: true,
-    now: NOW,
-  });
+  const v = classifyLivePosition(liveRow({ currentPrice: null, unrealizedProfitLoss: null }), { now: NOW });
   assert.equal(v.category, "attributed_but_incomplete_position");
   assert.equal(v.countsTowardExposure, true);
   assert.equal(v.adviceAllowed, false);
 });
 
 test("adapter — mapping carries rowKind + ticket through to the input", () => {
-  const input = truthInputFromLivePosition(liveRow(), { snapshotReliable: true, now: NOW });
+  const input = truthInputFromLivePosition(liveRow(), { now: NOW });
   assert.equal(input.rowKind, "live_position");
   assert.equal(input.brokerTicket, "987654321");
   assert.equal(input.attributionConfirmed, true); // userId present
+});
+
+test("adapter — freshness is the row's own: no other bridge's sweep enters the verdict", async () => {
+  const fresh = truthInputFromLivePosition(liveRow(), { now: NOW });
+  assert.equal(fresh.freshness, "FRESH");
+  const stale = truthInputFromLivePosition(liveRow({ lastSyncedAt: new Date(NOW - 10 * 60_000) }), { now: NOW });
+  assert.equal(stale.freshness, "STALE");
+  const missing = truthInputFromLivePosition(liveRow({ lastSyncedAt: null }), { now: NOW });
+  assert.equal(missing.freshness, "MISSING");
+  // The adapter takes no snapshot marker at all (it used to read a trader-wide one).
+  const src = await import("node:fs").then((fs) => fs.readFileSync(new URL("../positionTruthAdapter.ts", import.meta.url), "utf8"));
+  assert.doesNotMatch(src, /getUserLiveSnapshotMarkerMs|isSnapshotReliable/);
 });
 
 // ── Adapter row→input mapping (SHARED_MASTER_MT5 attribution) ─────────────────

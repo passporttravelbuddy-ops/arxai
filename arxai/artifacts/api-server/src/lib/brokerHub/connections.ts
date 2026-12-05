@@ -131,16 +131,6 @@ export async function getUserLiveBridge(userId: number, by: "heartbeat" | "posit
   return (await listUserConnections(userId, { order: by })).find(isLiveCandidate) ?? null;
 }
 
-/**
- * Newest complete positions-snapshot marker across the user's live bridges,
- * in ms, or null. Open positions are only trusted as current against it.
- */
-export async function getUserLiveSnapshotMarkerMs(userId: number): Promise<number | null> {
-  const times = (await listUserConnections(userId)).filter(isLiveCandidate)
-    .map((c) => c.lastPositionsSnapshotAt?.getTime() ?? null).filter((t): t is number => t != null);
-  return times.length ? Math.max(...times) : null;
-}
-
 /** A trader's positions-snapshot markers, answerable per bridge. */
 export interface LiveSnapshotMarkers {
   /** Newest marker across the live bridges, in ms, or null. */
