@@ -25,6 +25,7 @@ import { livePositionLedger, livePositionColumns } from "../positions/ledger.js"
 import { loadDemoCloses } from "./demoCloses.js";
 import { demoPendingExpired } from "../mt5/demoPendingOrder.js";
 import { listMyLivePendingOrders, type LivePendingOrderView } from "../live/livePendingOrders.js";
+import { EPISTEMIC_STATUSES } from "../live/unknownClassifier.js";
 import { readOpenPositions, RISK_COUNT_BASIS } from "../positions/openPositions.js";
 import { db } from "@workspace/db";
 import {
@@ -130,10 +131,14 @@ const LIVE_TERMINAL = ["LIVE_FILLED", "LIVE_REJECTED", "LIVE_FAILED", "LIVE_BLOC
 const DEMO_IN_FLIGHT = ["USER_CONFIRMATION_REQUIRED", "DEMO_APPROVED", "SENT_TO_MT5_DEMO", "PLACED_DEMO"];
 
 // A command already handed to the bridge is in flight until the broker
-// answers. An unsent draft only counts while it could still be confirmed.
+// answers, and so is one whose outcome is unknown (LIVE_UNKNOWN /
+// LIVE_RECONCILIATION_REQUIRED: it may have executed) until the reconciler
+// settles it, as the exposure reservation already holds it. An unsent draft
+// only counts while it could still be confirmed.
 const UNSENT_DRAFT_WINDOW_MS = 30 * 60_000;
 function isLiveQueueRow(status: string, createdAt: Date, now: Date): boolean {
   if (status.startsWith("SENT_TO_MT5") || status === "PLACED_DEMO") return true;
+  if ((EPISTEMIC_STATUSES as readonly string[]).includes(status)) return true;
   return now.getTime() - createdAt.getTime() <= UNSENT_DRAFT_WINDOW_MS;
 }
 
@@ -142,8 +147,8 @@ function isLiveQueueRow(status: string, createdAt: Date, now: Date): boolean {
  * Limit, Stop or Stop Limit the broker accepted is recorded LIVE_ACKNOWLEDGED
  * (older rows LIVE_FILLED) with its order ticket. It is not a position, but it
  * can fill at any moment, so like DEMO's PLACED_DEMO it counts as pending
- * exposure past the unsent-draft window. Known limits: the list covers the last
- * 30 days and 200 rows, and an order whose outcome is LIVE_UNKNOWN is not on it. The
+ * exposure past the unsent-draft window, however old it is. A placement whose
+ * outcome is unknown is counted from the command queue above instead. The
  * list (live/livePendingOrders.ts) leaves out orders that filled into a
  * position (counted as positions), expired, or were cancelled. Rows already
  * counted from the command queue are not counted twice.

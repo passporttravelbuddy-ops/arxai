@@ -17,6 +17,9 @@
 //   • NOT when a live position carries the same ticket — MT5 gives the position
 //     opened by a pending order the order's ticket, so the order has filled.
 //   • NOT after its own expiration time.
+//   • However old it is, and however many there are: a good-till-cancelled
+//     order can rest for months, and the Risk Governor counts every one of
+//     these, so the screen shows every one it counts.
 // Each row says the basis of its state (`stateBasis: "LAST_EA_RESULT"`) so the
 // screen can say the order may since have filled, expired or been removed in
 // the terminal.
@@ -29,7 +32,7 @@ import { WORKING_PENDING_STATUSES, selectWorkingPendingOrders, type LivePendingO
 import { MODIFY_LIVE_PENDING_ORDER, PENDING_CONTROL_COMMAND_TYPES, PENDING_CONTROL_IN_FLIGHT_STATUSES, currentPendingLevels } from "./livePendingControl.js";
 export { WORKING_PENDING_STATUSES, selectWorkingPendingOrders, type LivePendingOrderView };
 
-/** The user's working live pending orders (last 30 days of ledger rows). */
+/** The user's working live pending orders (every ledger row still working). */
 export async function listMyLivePendingOrders(userId: number, nowMs: number = Date.now()): Promise<LivePendingOrderView[]> {
   const rows = await db.select({
     commandId: arxLiveCommandsTable.commandId,
@@ -53,10 +56,8 @@ export async function listMyLivePendingOrders(userId: number, nowMs: number = Da
       inArray(arxLiveCommandsTable.status, [...WORKING_PENDING_STATUSES]),
       isNotNull(arxLiveCommandsTable.brokerTicket),
     ))
-    .orderBy(desc(arxLiveCommandsTable.id))
-    .limit(200);
-  const cutoff = nowMs - 30 * 24 * 3600 * 1000;
-  const recent = rows.filter((r) => !r.createdAt || r.createdAt.getTime() >= cutoff);
+    .orderBy(desc(arxLiveCommandsTable.id));
+  const recent = rows;
   const tickets = [...new Set(recent.map((r) => r.brokerTicket).filter((t): t is string => !!t))];
   const positionTickets = new Set<string>();
   if (tickets.length > 0) {
@@ -92,8 +93,7 @@ export async function listMyLivePendingOrders(userId: number, nowMs: number = Da
         inArray(arxLiveCommandsTable.commandType, [...PENDING_CONTROL_COMMAND_TYPES]),
         inArray(target, ids),
       ))
-      .orderBy(desc(arxLiveCommandsTable.id))
-      .limit(500);
+      .orderBy(desc(arxLiveCommandsTable.id));
     const byId = new Map(recent.map((r) => [r.commandId, r]));
     for (const c of controls) {
       if (!c.target) continue;
