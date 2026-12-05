@@ -33,7 +33,7 @@ merged head (fe9a89786). Nothing here is on `main` or deployed (C1).
 | C2 | Ready for owner | #182 | The named swap script did not exist, so it was written: read-only, SymbolInfo only. Swap converts to account money per lot per night, or says why it cannot. Mission net profit had `holdsOvernight: false` hard-coded, which hid the swap of swing trades. Runbook §5.2. |
 | C3 | Owner first | — | Comes from demo fills. The B4 verifier reports exit vs stop for a broker-side SL close. |
 | C4 | Verified | #176 | Stored candles are never deleted by the server. They accumulate only for markets someone requests: there is no background collector. Adding one is a product decision. `report:candle-depth` reports depth per market. |
-| C5 | Measured, not complete | `scripts/arx-scorecard/results/2026-12-03-bc349589` | At `bc3495892` (#190-#204 merged): verification 3/3 PASS. Architecture: 4 PASS (platform-safety authority, source, contract, proof), 1 FAIL (platform-safety.callers; fixed by #205, merged after this commit) and 20 UNKNOWN of 25. Operations: 5 UNKNOWN, 1 FAIL (not deployed). |
+| C5 | Measured: Tier 1 complete | `scripts/arx-scorecard/results/2026-12-05-c57fbd7c` | At `c57fbd7c9` (#205-#220 merged): architecture 25/25 PASS after a full re-attestation of the five domains; verification 3/3 PASS (CI run 47514006327). Operations: 5 UNKNOWN, 1 FAIL (not deployed), all owner actions. Eleanor live eval PASSED (run 47514009339). |
 | C6 | Time | — | Forward SPX VolExp test, T0 2026-12-01. |
 
 Also fixed: a 1 ms clock race that failed a dashboard test at random (#175).
