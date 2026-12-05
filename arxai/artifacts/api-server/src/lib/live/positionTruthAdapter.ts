@@ -11,7 +11,6 @@
 // grants execution.
 
 import { demoPositionLedger, demoPositionColumns } from "../positions/ledger.js";
-import { getUserLiveSnapshotMarkerMs } from "../brokerHub/connections.js";
 import { and, eq } from "drizzle-orm";
 import { db } from "@workspace/db";
 import { sharedTradeAttributionTable } from "@workspace/db/schema";
@@ -21,7 +20,7 @@ import {
   type PositionTruthVerdict,
   type PositionFreshness,
 } from "@workspace/domain/live-position";
-import { classifyRow, isSnapshotReliable } from "./positionFreshness.js";
+import { classifyRow } from "./positionFreshness.js";
 import type { LivePosition, SharedTradeAttributionRow } from "@workspace/db/schema";
 
 // Same window the open-position view uses (comfortably longer than EA cadence).
@@ -35,24 +34,20 @@ const TERMINAL_LIVE_POSITION_STATUS = new Set([
 ]);
 const TERMINAL_ATTRIBUTION_STATUS = new Set(["closed", "rejected", "failed", "cancelled"]);
 
-/**
- * Is the user's latest broker snapshot recent enough to trust freshness? Mirrors
- * the open-position view: max `last_positions_snapshot_at` across the user's
- * non-revoked, non-demo bridges. Returns false when no bridge has ever synced.
- */
-export async function getUserSnapshotReliable(userId: number, now = Date.now()): Promise<boolean> {
-  const snapshotAtMs = await getUserLiveSnapshotMarkerMs(userId);
-  return isSnapshotReliable(snapshotAtMs, STALE_MS, now);
-}
-
-function freshnessFor(lastSyncMs: number | null, snapshotReliable: boolean, now: number): PositionFreshness {
-  return classifyRow(lastSyncMs, { windowMs: STALE_MS, now, snapshotReliable }).freshness;
+// Row freshness is judged on the row's OWN sync time. No positions-snapshot
+// marker enters a truth verdict: an absence call ("closed at the broker") is
+// the absence reconciler's job, which judges each row against its own bridge's
+// sweep (brokerAbsenceReconcileRunner). Until 2026-12-05 this adapter read a
+// trader-wide marker (newest sweep of ANY bridge) that changed no verdict;
+// it was removed so no reader can mistake it for a per-bridge judgment.
+function freshnessFor(lastSyncMs: number | null, now: number): PositionFreshness {
+  return classifyRow(lastSyncMs, { windowMs: STALE_MS, now, snapshotReliable: false }).freshness;
 }
 
 /** Build the truth input from a `live_positions` (USER_OWNED_MT5) row. */
 export function truthInputFromLivePosition(
   r: LivePosition,
-  opts: { snapshotReliable: boolean; now?: number },
+  opts: { now?: number } = {},
 ): PositionTruthInput {
   const now = opts.now ?? Date.now();
   const lastSyncMs = r.lastSyncedAt ? new Date(r.lastSyncedAt).getTime() : null;
@@ -70,7 +65,7 @@ export function truthInputFromLivePosition(
     bridgeAccountSource: r.brokerPositionId ? "user_owned_mt5" : null,
     openedAtMs: r.openedAt ? new Date(r.openedAt).getTime() : null,
     lastUpdateAtMs: lastSyncMs,
-    freshness: freshnessFor(lastSyncMs, opts.snapshotReliable, now),
+    freshness: freshnessFor(lastSyncMs, now),
     // User-owned positions are directly attributed to the owning user row.
     attributionConfirmed: r.userId != null,
     closed: r.closedAt != null || TERMINAL_LIVE_POSITION_STATUS.has(r.status),
@@ -103,7 +98,7 @@ export function truthInputFromAttribution(
     bridgeAccountSource: r.mt5PositionTicket ? `shared_master_${r.sharedMasterAccountId}` : null,
     openedAtMs: r.openedAt ? new Date(r.openedAt).getTime() : null,
     lastUpdateAtMs: lastSyncMs,
-    freshness: freshnessFor(lastSyncMs, /* snapshotReliable */ true, now),
+    freshness: freshnessFor(lastSyncMs, now),
     // The attribution row IS the per-user attribution; it is confirmed once the
     // broker filled it (status moved to "open"). A pending row is not confirmed.
     attributionConfirmed: r.status === "open",
@@ -142,7 +137,7 @@ export function splitByTruth<T>(
 /** Classify a single live_positions row (convenience for one-row callers). */
 export function classifyLivePosition(
   r: LivePosition,
-  opts: { snapshotReliable: boolean; now?: number },
+  opts: { now?: number } = {},
 ): PositionTruthVerdict {
   return resolvePositionTruth(truthInputFromLivePosition(r, opts));
 }
@@ -176,8 +171,7 @@ export async function classifyTradeKey(
       limit: 1,
     });
     if (!r) return null;
-    const snapshotReliable = await getUserSnapshotReliable(userId, now);
-    return classifyLivePosition(r, { snapshotReliable, now });
+    return classifyLivePosition(r, { now });
   }
   if (k.startsWith("att_")) {
     const id = Number(k.slice(4));

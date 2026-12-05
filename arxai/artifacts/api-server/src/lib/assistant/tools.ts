@@ -46,7 +46,6 @@ import {
   classifyLivePosition,
   classifyAttribution,
   classifyTradeKey,
-  getUserSnapshotReliable,
 } from "../live/positionTruthAdapter.js";
 import type { PositionTruthVerdict } from "@workspace/domain/live-position";
 import { isApprovedArxMarket, ARX_FOCUS_BLOCKED_REASON } from "@workspace/domain/market";
@@ -2151,10 +2150,9 @@ export async function getMyLiveOpenTrades(userId: number) {
   const unsyncedOrIncomplete: UnsyncedRow[] = [];
 
   if (env.accountRoutingMode === "USER_OWNED_MT5") {
-    const snapshotReliable = await getUserSnapshotReliable(userId, now);
     const rows = (await readOpenPositions({ userId, venue: "DEMO", basis: "CONFIRMED_OPEN" })).map((p) => p.row);
     for (const r of rows) {
-      const verdict = classifyLivePosition(r, { snapshotReliable, now });
+      const verdict = classifyLivePosition(r, { now });
       if (verdict.isVerifiedLive) {
         trades.push({
           id: `lp_${r.id}`, source: "user_owned_mt5",
@@ -2281,8 +2279,7 @@ async function resolveAndComputeForUser(userId: number, tradeKey: string) {
         limit: 1,
       });
       if (r) {
-        const snapshotReliable = await getUserSnapshotReliable(userId, nowMs);
-        truth = classifyLivePosition(r, { snapshotReliable, now: nowMs });
+        truth = classifyLivePosition(r, { now: nowMs });
         trade = {
           tradeKey, routingMode: "USER_OWNED_MT5", symbol: r.symbol,
           side: r.direction as "BUY" | "SELL", entryPrice: r.entryPrice ?? null,

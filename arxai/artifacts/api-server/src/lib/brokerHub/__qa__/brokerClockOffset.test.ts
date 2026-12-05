@@ -67,6 +67,24 @@ test("bridges are independent, the unattributed writer has its own key, and a si
   assert.equal(getBrokerClockOffset(1, T0 + BROKER_CLOCK_OFFSET_TTL_MS + 1), null, "no sample for a day → unknown again");
 });
 
+test("the shared unattributed bucket answers only while its samples agree", () => {
+  recordBrokerClockSample({ bridgeConnectionId: null, brokerMs: T0 + 2 * H, gmtMs: T0, basis: "candle_push", nowMs: T0 });
+  recordBrokerClockSample({ bridgeConnectionId: null, brokerMs: T0 + 1000 + 2 * H, gmtMs: T0 + 1000, basis: "heartbeat", nowMs: T0 + 1000 });
+  assert.equal(getBrokerClockOffset(null, T0 + 1000)?.offsetMs, 2 * H, "one broker writing unattributed still converts");
+  // A second unattributed writer on another broker: the mode would pick one
+  // broker's clock for both, so the shared bucket goes unknown instead.
+  for (let i = 0; i < 3; i++) {
+    recordBrokerClockSample({ bridgeConnectionId: null, brokerMs: T0 + 2000 + i + 3 * H, gmtMs: T0 + 2000 + i, basis: "v2_tick", nowMs: T0 + 2000 + i });
+  }
+  assert.equal(getBrokerClockOffset(null, T0 + 3000), null);
+  assert.equal(brokerStampToUtcMs(null, T0 + 3 * H, T0 + 3000), null, "no conversion from a mixed bucket");
+  // Attributed bridges are unaffected: they keep the mode rule.
+  recordBrokerClockSample({ bridgeConnectionId: 9, brokerMs: T0 + 2 * H, gmtMs: T0, basis: "heartbeat", nowMs: T0 });
+  recordBrokerClockSample({ bridgeConnectionId: 9, brokerMs: T0 + 2 * H, gmtMs: T0, basis: "heartbeat", nowMs: T0 });
+  recordBrokerClockSample({ bridgeConnectionId: 9, brokerMs: T0 + 3 * H, gmtMs: T0, basis: "heartbeat", nowMs: T0 });
+  assert.equal(getBrokerClockOffset(9, T0)?.offsetMs, 2 * H);
+});
+
 test("rejects empty, non-finite and non-positive clocks", () => {
   assert.equal(recordBrokerClockSample({ bridgeConnectionId: 1, brokerMs: null, gmtMs: T0, basis: "heartbeat" }), null);
   assert.equal(recordBrokerClockSample({ bridgeConnectionId: 1, brokerMs: T0, gmtMs: Number.NaN, basis: "heartbeat" }), null);

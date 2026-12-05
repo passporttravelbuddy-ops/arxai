@@ -197,10 +197,16 @@ export function getBrokerClockOffset(
   bridgeConnectionId: number | null | undefined,
   nowMs: number = Date.now(),
 ): BrokerClockOffset | null {
-  const list = samplesByBridge.get(brokerClockKey(bridgeConnectionId));
+  const key = brokerClockKey(bridgeConnectionId);
+  const list = samplesByBridge.get(key);
   if (!list || list.length === 0) { requestSeed(bridgeConnectionId, nowMs); return null; }
   const counts = new Map<number, number>();
   for (const s of list) counts.set(s.offsetMs, (counts.get(s.offsetMs) ?? 0) + 1);
+  // Writers without a connection id share ONE bucket, so it may hold samples
+  // from two brokers. A mode there could hand one broker's clock to another's
+  // stamps, so the shared bucket only answers when every sample in its window
+  // agrees; any disagreement is unknown (callers keep raw stamps, fail closed).
+  if (key === UNATTRIBUTED_BROKER_CLOCK_KEY && counts.size > 1) return null;
   let mode = list[list.length - 1]!.offsetMs;
   let best = -1;
   for (const [offset, n] of counts) {

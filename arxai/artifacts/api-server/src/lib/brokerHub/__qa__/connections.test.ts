@@ -16,7 +16,7 @@ import { inArray } from "drizzle-orm";
 import { db, usersTable } from "@workspace/db";
 import {
   createConnection, deleteFixtureConnections, findConnectionByBridgeTokenHash, getUserActiveConnection,
-  getUserConnection, getUserLiveBridge, getUserLiveSnapshotMarkerMs, getUserPrimaryConnection, listConnections,
+  getUserConnection, getUserLiveBridge, getUserLiveSnapshotMarkers, getUserPrimaryConnection, listConnections,
   listUserConnections, revokeBridgeToken, rotateBridgeToken, updateUserConnection,
 } from "../connections.js";
 
@@ -82,7 +82,10 @@ test("primary = first registered; active = freshest heartbeat among non-revoked;
   assert.equal((await getUserPrimaryConnection(a))?.id, first.id);
   assert.equal((await getUserActiveConnection(a))?.id, fresh.id, "a bridge that never beat does not win");
   assert.equal((await getUserLiveBridge(a))?.id, live.id);
-  assert.equal(await getUserLiveSnapshotMarkerMs(a), now - 5_000);
+  const markers = await getUserLiveSnapshotMarkers(a);
+  assert.equal(markers.latestMs, now - 5_000);
+  assert.equal(markers.forBridge(live.id), now - 5_000);
+  assert.equal(markers.forBridge(never.id), null, "a live bridge that never swept answers null, not another bridge's sweep");
   await revokeBridgeToken(fresh.id, new Date());
   assert.equal((await getUserActiveConnection(a))?.id, live.id);
   assert.ok(never.id > 0);
