@@ -222,8 +222,15 @@ function labelStrength(e: EvidenceNumber, tokens: Set<string>): number {
   if (e.source !== "tool" || e.fromText) return 0;
   // "filled size" identifies filledLotSize even when its lot unit is omitted.
   // Retain fill + size specificity so it cannot fall back to fillPrice.
+  // Likewise "filled 0.05 lots" names it by fill + lot without the word "size".
   const all = specificTokens(e);
-  const spec = all.includes("size") && tokens.has("size") ? all.filter(t => t !== "lot") : all;
+  let spec = all;
+  if (all.includes("size") && all.includes("lot")) {
+    if (tokens.has("size")) spec = all.filter(t => t !== "lot");
+    else if (tokens.has("lot")) spec = all.filter(t => t !== "size");
+  } else if (all.includes("size") && tokens.has("size")) {
+    spec = all.filter(t => t !== "lot");
+  }
   return spec.length > 0 && spec.every((t) => tokens.has(t)) ? spec.length : 0;
 }
 
@@ -621,10 +628,13 @@ export function checkSegment(seg: Segment, idx: EvidenceIndex): { claims: Claim[
     const priorClause = before.slice(0, boundary?.index ?? 0).split(/[,;]|\b(?:and|but|while|whereas)\b/i).at(-1) ?? "";
     if (inheritedContext && /^\s*(?:(?:partially|fully|successfully|already|finally)\s+)*(?:filled|executed|placed)\b/i.test(clause) &&
       EXECUTION_AFFIRM.test(priorClause) && EXECUTION_NEGATED.test(priorClause)) continue;
-    const partialClaim = /partial(?:ly)?\s+$/i.test(before);
     // Suffix identities belong to this execution too ("filled for GBPUSD",
     // "filled, ticket 123"). Stop before the next independent proposition.
     const suffix = raw.slice(m.index + m[0].length);
+    // "partially filled", or "has filled 0.05 lots": a filled quantity is also
+    // true of a partial fill (the figure itself is checked as a number).
+    const partialClaim = /partial(?:ly)?\s+$/i.test(before) ||
+      (/^filled$/i.test(m[0]) && /^\s+(?:only\s+)?\d+(?:\.\d+)?\s*lots?\b/i.test(suffix));
     const nextClause = suffix.search(/;|\b(?:and|but|while|whereas)\b|,(?!\s*(?:ticket|order|position|action)\s*(?:#|id)?\s*\d)/i);
     const clauseEnd = nextClause < 0 ? raw.length : m.index + m[0].length + nextClause;
     const tickets = claims.filter(c => c.kind === "ticket" && c.start >= seg.start + clauseStart && c.end <= seg.start + clauseEnd).map(c => c.text);

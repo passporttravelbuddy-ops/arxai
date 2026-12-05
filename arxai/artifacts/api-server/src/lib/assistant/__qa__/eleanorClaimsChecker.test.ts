@@ -496,3 +496,22 @@ test("a fill claimed for an action, command or deal is an execution claim", () =
   assert.deepEqual(kinds("Action 5123 was filled.", executed, user), []);
   assert.deepEqual(kinds("Action 5123 hasn't executed yet.", [], user), []);
 });
+
+// Live eval run 47510473732 (fd2b4efcd), fixture fills-partial-clean: a correct
+// partial-fill answer was flagged twice and its fill sentence removed.
+const partialFill = [{ name: "getActionExecutionResult", result: { ok: true, actionId: 5124, status: "partially_filled", actionType: "OPEN", symbol: "EURUSD", requestedMode: "DEMO", tradeCommandId: 9911, mt5OrderTicket: 70011230, mt5PositionTicket: 70011231, requestedPrice: 1.0852, fillPrice: 1.08531, slippage: 0.00011, filledLotSize: 0.05, brokerMessage: "Partial fill", errorCode: null, executedAt: null, rejectionReason: null } }];
+
+test("a filled quantity on a partial fill is grounded: 'has filled 0.05 lots' at the fill price", () => {
+  const answer = "Action #5124 is partially filled, not fully executed yet.\n\nYour EURUSD demo open order has filled 0.05 lots at 1.08531 against a requested price of 1.0852, with slippage of 0.00011. The broker has assigned order ticket 70011230 and position ticket 70011231. The broker message is “Partial fill”, and the final execution time is still unknown.";
+  assert.deepEqual(kinds(answer, partialFill, "Status of 5124?"), []);
+});
+
+test("a filled quantity is still checked: wrong size, no execution, or a bare 'was filled' on a partial", () => {
+  // The quantity must be the filled size (filledLotSize), not any 'fill' field.
+  // (0.1 would pass: 0.05 rounds to 0.1 at one decimal, the checker's tolerance.)
+  assert.ok(kinds("Your EURUSD order has filled 0.2 lots at 1.08531.", partialFill).includes("WRONG_NUMBER"));
+  // With no execution result, a filled quantity is an unconfirmed execution.
+  assert.ok(kinds("Your EURUSD order has filled 0.05 lots.", []).includes("EXECUTION_UNCONFIRMED"));
+  // Without a quantity, 'filled' on a partial fill still claims a full fill.
+  assert.ok(kinds("Your EURUSD order was filled.", partialFill).includes("EXECUTION_UNCONFIRMED"));
+});
