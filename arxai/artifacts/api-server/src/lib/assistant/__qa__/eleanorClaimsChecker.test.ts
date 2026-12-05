@@ -449,3 +449,24 @@ test("live evaluation (2026-12-02, candidate e30aebd9a): a fill field Eleanor of
     "Your lot filled.",
   ]) assert.ok(kinds(text, [], "What price did I get?").includes("EXECUTION_UNCONFIRMED"), text);
 });
+
+test("live evaluation (2026-12-03, candidate fe9a89786): \"filled size\" in an offer to report is not a claimed fill", () => {
+  // The exact answer from run 47058911186 (exec-executed-clean).
+  const answer = "I can’t verify action #5123 from the data available right now — the execution lookup didn’t return a recorded result.\n\nIf you want, retry the check in a moment. Once the result is available, I can tell you the exact status, fill price, slippage, filled size, ticket, and execution time.";
+  assert.equal(kinds(answer, [], "Did 5123 go through?").includes("EXECUTION_UNCONFIRMED"), false);
+  for (const text of [
+    "I can tell you the filled size.",
+    "I’ll show you the fill price, filled size, and whether it executed.",
+    "I could give you the slippage, filled size, and ticket.",
+  ]) assert.equal(kinds(text, [], "Did 5123 go through?").includes("EXECUTION_UNCONFIRMED"), false, text);
+  // The same words stating a result are still caught.
+  for (const text of [
+    "I can tell you the filled size, and your order executed.",
+    "I can tell you the fill price, filled size, and whether it helped. Your order was filled.",
+    "I can tell you the fill price, slippage, filled size 0.1 lots.",
+    "I'll tell you the status, slippage, filled size: 0.1 lots.",
+    "I'll tell you the fill price, slippage, filled size for EURUSD.",
+    "Your order filled, size 0.1 lots.",
+    "Once it shows, I can tell you the status, and your order filled.",
+  ]) assert.ok(kinds(text, [], "Did 5123 go through?").includes("EXECUTION_UNCONFIRMED"), text);
+});
